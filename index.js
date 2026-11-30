@@ -72,6 +72,9 @@ function nomeAdd(x, nome) {
   nomesTasker[n] = limpo.charAt(0).toUpperCase() + limpo.slice(1).toLowerCase();
   clearTimeout(tNomes); tNomes = setTimeout(() => rpc('bot_auth_set', { p_data: { 'tasker-nomes': JSON.stringify(nomesTasker) } }).catch(() => {}), 30_000);
 }
+let chaveTasker = process.env.TASKER_CHAVE || '';
+rpc('bot_auth_get', { p_keys: ['tasker-chave'] }).then((r) => { if (r?.['tasker-chave']) chaveTasker = r['tasker-chave']; }).catch(() => {});
+const novaChave = () => Array.from({ length: 20 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 56)]).join('');
 const guardaFila = () => rpc('bot_auth_set', { p_data: { 'tasker-fila': JSON.stringify(filaTasker), 'tasker-enviados': JSON.stringify(enviadosTasker) } }).catch(() => {});
 const numMZ = (x) => { const d = String(x || '').replace(/\D/g, '').replace(/^258(?=\d{9}$)/, ''); return /^8[2-7]\d{7}$/.test(d) ? d : null; };
 function filaAdd(nums) {
@@ -207,7 +210,7 @@ async function iniciar(S) {
             continue;
           }
           // ---- Fila do Tasker (MEGAS 24 SMS): .limpar .grupos .capturar .enviar .numero .status ----
-          if (proprio && /^\.\s*(limpar|grupos|capturar|enviar|numeros?|status|idgrupo)\b/i.test(bruto)) {
+          if (proprio && /^\.\s*(limpar|grupos|capturar|enviar|numeros?|status|idgrupo|chave)\b/i.test(bruto)) {
             const c = bruto.slice(1).trim().split(/\s+/)[0].toLowerCase();
             const resto = bruto.slice(1).trim().slice(c.length).trim();
             const todos = async () => Object.values(await s.groupFetchAllParticipating()).sort((a, b) => String(a.subject).localeCompare(String(b.subject)));
@@ -216,6 +219,10 @@ async function iniciar(S) {
               else if (c === 'grupos') {
                 const G = await todos();
                 await env(`👥 Grupos deste número (${G.length})\n\n` + (G.map((g, i) => `${i + 1}. ${g.subject || '(sem nome)'} · ${(g.participants || []).length} membros${g.announce ? ' · 🔒 só admins' : ''}\n${g.id}`).join('\n\n') || '(nenhum)') + '\n\n.capturar → todos\n.capturar 3 ou .capturar ID@g.us → só um grupo');
+              }
+              else if (c === 'chave') {
+                if (/nova/i.test(resto)) { chaveTasker = novaChave(); await rpc('bot_auth_set', { p_data: { 'tasker-chave': chaveTasker } }).catch(() => {}); await env('🔐 Chave nova do Tasker:\n' + chaveTasker + '\n\nA antiga deixou de funcionar. No Tasker muda a variável %CHAVE para esta.'); }
+                else await env('🔐 Chave do Tasker:\n' + (chaveTasker || '(nenhuma — a fila está aberta)') + '\n\n.chave nova → cria outra e bloqueia a antiga');
               }
               else if (c === 'idgrupo') {
                 const codigos = [...resto.matchAll(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]{10,})/g)].map((x) => x[1]);
@@ -327,7 +334,7 @@ async function iniciar(S) {
             continue;
           }
           if ((grupo || proprio) && cmd === 'comandos') {
-            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\n\n📲 Entregas automáticas (app GEATOR)\n!pairapp → código para ligar a app\n!enviar 841234567 1GB → manda megas\n!entregas → ver últimas\n!repetir 12 → tenta de novo a #12\n!celulares → ver celulares e megas de cada cartão\n!saldo 1 2 10GB → define os megas do cartão 2 do celular 1\n!cartao 1 2 desligar / ligar\n!celular 1 ativar / pausar / remover\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
+            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\n\n📲 Entregas automáticas (app GEATOR)\n!pairapp → código para ligar a app\n!enviar 841234567 1GB → manda megas\n!entregas → ver últimas\n!repetir 12 → tenta de novo a #12\n!celulares → ver celulares e megas de cada cartão\n!saldo 1 2 10GB → define os megas do cartão 2 do celular 1\n!cartao 1 2 desligar / ligar\n!celular 1 ativar / pausar / remover\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
             continue;
           }
         }
@@ -553,6 +560,8 @@ app.post('/geator-codigo', (req, res) => {
   volta(req, res);
 });
 // Tasker (MEGAS 24 SMS): pede o próximo número e depois marca como enviado
+// Só quem tem a chave (?k=) usa a fila. Muda a chave com .chave nova na conversa contigo mesmo.
+app.use('/fila', (req, res, next) => { if (chaveTasker && req.query?.k !== chaveTasker) { console.log('tasker sem permissao', req.path, req.ip); return res.status(403).type('text/plain').send('SEM PERMISSAO'); } next(); });
 app.get('/fila/proximo-tasker', (_q, res) => res.type('text/plain').send(filaTasker[0]?.n || 'VAZIO'));
 // Nome (primeiro nome do WhatsApp) do número ?n= ou do próximo da fila; 'Cliente' se não souber
 app.get('/fila/nome-tasker', (req, res) => { const n = numMZ(req.query?.n) || filaTasker[0]?.n; res.type('text/plain').send((n && nomesTasker[n]) || 'Cliente'); });
