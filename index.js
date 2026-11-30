@@ -30,7 +30,7 @@ const PAGAMENTO_GRUPO_1 = "📩 COMO FAZER O PEDIDO\n\n1️⃣ Envie o texto da 
 const PAGAMENTOS_GRUPO = [PAGAMENTO_GRUPO_1, null];
 // Tabela própria de um grupo específico, pelo código do link de convite (chat.whatsapp.com/CODIGO)
 const TABELAS_POR_LINK = {
-  FGCCPaw34WPDkvGkLjyccm: "*🌐 TABELA DE NET/ SALDO 📱*\n\n\n- 🛜10GB🌐 = 180MT\n\n\n- 🛜5GB🌐 = 100MT\n\n\n- ☎️50📱 = 45MT\n\n\n- ☎️100📱 = 90MT\n\n- ☎️500📱= 420MT\n\n\n- ☎️1000📱 = 815MT\n\n- Acima de 3k-810\n\n\n\n✅Confiança é tudo!",
+  FGCCPaw34WPDkvGkLjyccm: "*🌐 TABELA DE NET/ SALDO 📱*\n*Promo=100GB = 2480MT*\n\n- 🛜10GB🌐 = 250MT\n\n\n- 🛜5GB🌐 = 130MT\n\n2GB=55\n\n- ☎️50📱 = 45MT\n\n\n- ☎️100📱 = 90MT\n\n- ☎️500📱= 420MT\n\n\n- ☎️1000📱 = 815MT\n\n- Acima de 3k-810\n\n*Tá duro mano*\n\n\n\n✅Confiança é tudo!",
 };
 const tabelaPorGrupo = new Map(); // jid do grupo -> tabela
 async function resolveLinks(s) {
@@ -175,11 +175,15 @@ async function iniciar(S) {
         const part0 = [m.key?.participant, m.key?.participantPn, m.key?.participantAlt, m.participant].filter(Boolean).map((x) => String(x).split(':')[0].split('@')[0]);
         if (m.key && !m.key.fromMe && (m.key.remoteJid || '').endsWith('@g.us') && part0.some((x) => meus0.includes(x))) { m.key.fromMe = true; m.key.donoCorrigido = true; }
       } catch {}
+      try {
+        const jx = m.key?.remoteJid || '';
+        if (jx.endsWith('@g.us') && !m.key?.fromMe && type !== 'notify') console.log('grupo ignorado', type, S.padrao, jx, 'de=' + String(m.key?.participantPn || m.key?.participant || '').split('@')[0].split(':')[0].slice(-6), 'eu=' + [s.user?.id, s.user?.lid].filter(Boolean).map((x) => String(x).split(':')[0].split('@')[0].slice(-6)).join('/'), m.message ? Object.keys(m.message).join(',') : 'SEM-CONTEUDO');
+      } catch {}
       if (type !== 'notify' && !m.key?.fromMe) continue; // mensagens do dono podem vir como 'append'
       try {
         const jid = m.key.remoteJid || '';
         if (!m.message && m.messageStubType === 2 && !jid.endsWith('@broadcast')) console.log('nao decifrou', S.padrao, jid, m.messageStubParameters?.[0] || '');
-        if (jid.endsWith('@g.us') && (m.key.fromMe || S.grupos.has(jid))) console.log('grupo msg', type, m.message ? Object.keys(m.message).join(',') : 'SEM-CONTEUDO stub=' + m.messageStubType, S.padrao, jid, m.key.fromMe ? 'dono' : 'cliente', S.grupos.has(jid) ? 'ativo' : 'inativo', 'de=' + String(m.key.participantPn || m.key.participant || '').split('@')[0].split(':')[0].slice(-4) + (m.key.donoCorrigido ? ' corrigido' : '') + (m.key.id?.startsWith('BOT') ? ' bot' : ''));
+        if (jid.endsWith('@g.us') && (m.key.fromMe || S.grupos.has(jid))) console.log('grupo msg', type, m.message ? Object.keys(m.message).join(',') : 'SEM-CONTEUDO stub=' + m.messageStubType, S.padrao, jid, m.key.fromMe ? 'dono' : 'cliente', S.grupos.has(jid) ? 'ativo' : 'inativo', 'de=' + String(m.key.participantPn || m.key.participant || '').split('@')[0].split(':')[0].slice(-6) + ' eu=' + [s.user?.id, s.user?.lid].filter(Boolean).map((x) => String(x).split(':')[0].split('@')[0].slice(-6)).join('/') + (m.key.donoCorrigido ? ' corrigido' : '') + (m.key.id?.startsWith('BOT') ? ' bot' : ''));
         if (!m.message || jid === 'status@broadcast' || jid.endsWith('@newsletter')) continue;
         guardaMsg(m);
         if (!m.key.fromMe && m.pushName) nomeAdd(jid.endsWith('@g.us') ? (m.key.participantPn || m.key.participant) : (m.key.senderPn || jid), m.pushName);
