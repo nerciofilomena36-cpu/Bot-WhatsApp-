@@ -1,3 +1,4 @@
+import v8 from 'node:v8';
 // FAST SHOP 24H — Bot WhatsApp
 import express from 'express';
 import pino from 'pino';
@@ -6,7 +7,7 @@ import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, Browsers, ma
 // Guarda mensagens recentes (para reenviar quando o WhatsApp pede de novo) e info dos grupos
 const msgCache = new Map();
 const grpCache = new Map();
-const guardaMsg = (m) => { if (!m?.key?.id || !m.message) return; msgCache.set(m.key.id, m.message); if (msgCache.size > 3000) msgCache.delete(msgCache.keys().next().value); };
+const guardaMsg = (m) => { if (!m?.key?.id || !m.message) return; msgCache.set(m.key.id, m.message); if (msgCache.size > 800) msgCache.delete(msgCache.keys().next().value); };
 import { useSupabaseAuthState, gravarTudo } from './auth.js';
 import { rpc, configOk } from './db.js';
 import { responder, ehHumanoPedido } from './logic.js';
@@ -128,8 +129,8 @@ async function iniciar(S) {
   const { state, saveCreds, reset } = await useSupabaseAuthState(S.id);
   await carregaGrupos(S);
   await carregaTextos(S);
-  let version;
-  try { version = (await fetchLatestBaileysVersion()).version; } catch {}
+  if (!versaoWA) try { versaoWA = (await fetchLatestBaileysVersion()).version; } catch {}
+  const version = versaoWA;
   const s = makeWASocket({ auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, log) }, logger: log, version, getMessage: async (k) => msgCache.get(k.id), cachedGroupMetadata: async (jid) => grpCache.get(jid), browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, syncFullHistory: false });
   S.sock = s;
   st.estado = 'A ligar';
@@ -151,7 +152,7 @@ async function iniciar(S) {
       }
     }
     if (u.connection === 'open') {
-      st.estado = 'Conectado'; st.qr = null; st.codigo = null; st.erro = null;
+      st.estado = 'Conectado'; st.qr = null; st.codigo = null; st.erro = null; S.falhas = 0; S.desde = Date.now();
       st.numero = (s.user?.id || '').split(':')[0].split('@')[0];
       console.log('WhatsApp conectado', st.numero);
       const lerGrupos = () => s.groupFetchAllParticipating().then((r) => { for (const g of Object.values(r)) grpCache.set(g.id, g); S.listaGrupos = Object.values(r).map((g) => ({ id: g.id, subject: g.subject })).sort((a, b) => String(a.subject).localeCompare(String(b.subject))); }).catch(() => {});
@@ -166,7 +167,10 @@ async function iniciar(S) {
         await reset().catch(() => {});
         if (!S.pedirCodigo) { S.sock = null; return; } // espera por "Gerar código"
       } else st.estado = 'A religar';
-      setTimeout(() => { if (S.sock === s) iniciar(S).catch((e) => (st.erro = e.message)); }, 4000);
+      // espera cada vez mais entre tentativas (4s, 8s, 16s… até 60s): menos memória gasta em quedas seguidas
+      S.falhas = (S.falhas || 0) + 1; S.desde = Date.now();
+      const ms = Math.min(60000, 4000 * 2 ** Math.min(4, S.falhas - 1));
+      setTimeout(() => { if (S.sock === s && !aSair) religar(S); }, ms);
     }
   });
 
@@ -615,6 +619,24 @@ app.post('/sair', async (req, res) => {
 app.listen(PORT, () => console.log('Painel na porta', PORT));
 // Ao reiniciar/deploy: grava as chaves e fecha o WhatsApp ANTES do novo servidor ligar (evita 2 ligações ao mesmo tempo)
 let aSair = false;
+let versaoWA = null;
+// Liga de novo; se falhar (ex.: Supabase lento), tenta outra vez em 30s em vez de ficar preso em "A religar"
+function religar(S) {
+  if (aSair) return;
+  iniciar(S).catch((e) => { S.st.erro = e.message; console.error('religar falhou', S.padrao, e.message); setTimeout(() => religar(S), 30000); });
+}
+// Vigia: número em "A religar" há mais de 3 min → força nova ligação
+setInterval(() => {
+  for (const S of SESSOES) if (/religar|A ligar/.test(S.st.estado || '') && S.desde && Date.now() - S.desde > 180000) { console.log('vigia religa', S.padrao); S.desde = Date.now(); religar(S); }
+}, 60000);
+// Memória: o servidor grátis tem 512 MB. Acima de ~400 MB grava as chaves e reinicia limpo (antes de rebentar)
+let tMem = 0;
+const LIM_HEAP = v8.getHeapStatistics().heap_size_limit;
+setInterval(() => {
+  const m = process.memoryUsage(); const mb = (x) => Math.round(x / 1048576);
+  if (Date.now() - tMem > 10 * 60000) { tMem = Date.now(); console.log('memoria rss', mb(m.rss), 'heap', mb(m.heapUsed), 'limite', mb(LIM_HEAP), 'msgs', msgCache.size); }
+  if (m.rss > 430 * 1048576 || m.heapUsed > 0.85 * LIM_HEAP) { console.log('memoria alta, a reiniciar', mb(m.rss), mb(m.heapUsed)); process.emit('SIGTERM'); }
+}, 30000);
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => {
   if (aSair) return; aSair = true; console.log('a desligar', sig);
   for (const S of SESSOES) { const x = S.sock; S.sock = null; try { x?.end(undefined); } catch {} }
