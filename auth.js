@@ -19,13 +19,14 @@ function novaFila(pre) {
     flush() {
       if (!corre) corre = (async () => {
         while (Object.keys(pend).length) {
-          const lote = pend; pend = {};
+          // grava aos bocados (máx. 80 chaves por vez): um lote enorme dava "statement timeout" no Supabase e ficava preso
+          const ks = Object.keys(pend).slice(0, 80); const lote = {};
+          for (const k of ks) { lote[k] = pend[k]; delete pend[k]; }
           for (let t = 0; ; t++) {
             try { await rpc('bot_auth_set', { p_data: lote }); break; } catch (e) {
               console.error('auth gravar', pre || 'principal', 'tentativa', t + 1, e.message);
               await espera(Math.min(30000, 1000 * 2 ** t));
-              pend = { ...lote, ...pend }; // mantém o mais recente
-              Object.assign(lote, pend); pend = {};
+              for (const k in pend) if (k in lote) { lote[k] = pend[k]; delete pend[k]; } // mantém o mais recente
             }
           }
         }
@@ -42,9 +43,10 @@ const CACHE = new Map();
 
 // pre = '' para o número principal (chaves antigas), 's2:' para o 2º número, etc.
 export async function useSupabaseAuthState(pre = '', { fresco = false } = {}) {
-  if (!fresco && CACHE.has(pre)) { const c = CACHE.get(pre); await c.fila.flush(); return c.api; }
+  const ate = (p) => Promise.race([p, espera(20000)]); // não fica preso à espera do Supabase
+  if (!fresco && CACHE.has(pre)) { const c = CACHE.get(pre); await ate(c.fila.flush()); return c.api; }
   const fila = CACHE.get(pre)?.fila || novaFila(pre);
-  await fila.flush();
+  await ate(fila.flush());
   const got = await rpc('bot_auth_get', { p_keys: [pre + 'creds', pre + 'gen'] });
   const creds = got?.[pre + 'creds'] ? dec(got[pre + 'creds']) : initAuthCreds();
   // "gen" separa as chaves de cada ligação: ao religar o número começa com chaves limpas
@@ -74,7 +76,8 @@ export async function useSupabaseAuthState(pre = '', { fresco = false } = {}) {
           for (const id in data[type]) {
             const v = data[type][id];
             const k = `${kp}${type}-${id}`;
-            mem.set(k, v || null);
+            mem.delete(k); mem.set(k, v || null);
+            if (mem.size > 3000) mem.delete(mem.keys().next().value); // limita a memória (as antigas já estão gravadas)
             batch[k] = v ? enc(v) : null;
           }
         }
