@@ -174,6 +174,7 @@ async function iniciar(S) {
     }
   });
 
+  const vistosIds = new Set();
   s.ev.on('messages.upsert', async ({ messages, type }) => {
     for (const m of messages) {
       // O dono a escrever no grupo pelo telemóvel às vezes chega com fromMe=false (endereço @lid). Corrige aqui.
@@ -186,7 +187,11 @@ async function iniciar(S) {
         const jx = m.key?.remoteJid || '';
         if (jx.endsWith('@g.us') && !m.key?.fromMe && type !== 'notify') console.log('grupo ignorado', type, S.padrao, jx, 'de=' + String(m.key?.participantPn || m.key?.participant || '').split('@')[0].split(':')[0].slice(-6), 'eu=' + [s.user?.id, s.user?.lid].filter(Boolean).map((x) => String(x).split(':')[0].split('@')[0].slice(-6)).join('/'), m.message ? Object.keys(m.message).join(',') : 'SEM-CONTEUDO');
       } catch {}
-      if (type !== 'notify' && !m.key?.fromMe) continue; // mensagens do dono podem vir como 'append'
+      if (m.key?.id) { if (vistosIds.has(m.key.id)) continue; }
+      const recente = Number(m.messageTimestamp || 0) * 1000 > Date.now() - 10 * 60 * 1000;
+      if (type !== 'notify' && !m.key?.fromMe && !recente) continue; // 'append' antigo ignora; recente (atrasado na religação) responde
+      if (type !== 'notify' && !m.key?.fromMe && recente) console.log('append recente aceite', S.padrao, m.key?.remoteJid || '');
+      if (m.key?.id) { vistosIds.add(m.key.id); if (vistosIds.size > 2000) vistosIds.delete(vistosIds.values().next().value); }
       try {
         const jid = m.key.remoteJid || '';
         if (!m.message && m.messageStubType === 2 && !jid.endsWith('@broadcast')) console.log('nao decifrou', S.padrao, jid, m.messageStubParameters?.[0] || '');
