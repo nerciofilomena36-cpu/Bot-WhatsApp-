@@ -57,10 +57,13 @@ export function numerosMsg(t) {
 }
 const pendComp = new Map(); // chat|pessoa -> { txid, ate }
 // ---------- Fila do Tasker (MEGAS 24 SMS): números capturados dos grupos → SMS pelo Tasker ----------
-let filaTasker = []; // pendentes [{ n, t }]
-let enviadosTasker = []; // números já enviados (até .limpar)
-rpc('bot_auth_get', { p_keys: ['tasker-fila', 'tasker-enviados'] }).then((r) => {
-  filaTasker = JSON.parse(r?.['tasker-fila'] || '[]'); enviadosTasker = JSON.parse(r?.['tasker-enviados'] || '[]');
+// Uma fila separada por número do bot (?de=848033355). Sem ?de= usa a fila 'geral' (antiga).
+let filas = {}; // de -> { fila: [{ n, t }], enviados: [n] }
+const deFila = (x) => numMZ(x) || 'geral';
+const F = (x) => { const d = deFila(x); return (filas[d] ||= { fila: [], enviados: [] }); };
+rpc('bot_auth_get', { p_keys: ['tasker-filas', 'tasker-fila', 'tasker-enviados'] }).then((r) => {
+  if (r?.['tasker-filas']) filas = JSON.parse(r['tasker-filas']);
+  else filas = { geral: { fila: JSON.parse(r?.['tasker-fila'] || '[]'), enviados: JSON.parse(r?.['tasker-enviados'] || '[]') } };
 }).catch(() => {});
 // Nomes (pushName do WhatsApp) por número, para o Tasker pôr no SMS
 let nomesTasker = {};
@@ -76,13 +79,13 @@ function nomeAdd(x, nome) {
 let chaveTasker = process.env.TASKER_CHAVE || '';
 rpc('bot_auth_get', { p_keys: ['tasker-chave'] }).then((r) => { if (r?.['tasker-chave']) chaveTasker = r['tasker-chave']; }).catch(() => {});
 const novaChave = () => Array.from({ length: 20 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 56)]).join('');
-const guardaFila = () => rpc('bot_auth_set', { p_data: { 'tasker-fila': JSON.stringify(filaTasker), 'tasker-enviados': JSON.stringify(enviadosTasker) } }).catch(() => {});
+const guardaFila = () => rpc('bot_auth_set', { p_data: { 'tasker-filas': JSON.stringify(filas) } }).catch(() => {});
 const numMZ = (x) => { const d = String(x || '').replace(/\D/g, '').replace(/^258(?=\d{9}$)/, ''); return /^8[2-7]\d{7}$/.test(d) ? d : null; };
-function filaAdd(nums) {
-  let novos = 0;
+function filaAdd(nums, de) {
+  let novos = 0; const Q = F(de);
   for (const x of nums) {
     const n = numMZ(x);
-    if (n && !filaTasker.some((y) => y.n === n) && !enviadosTasker.includes(n)) { filaTasker.push({ n, t: Date.now() }); novos++; }
+    if (n && !Q.fila.some((y) => y.n === n) && !Q.enviados.includes(n)) { Q.fila.push({ n, t: Date.now() }); novos++; }
   }
   if (novos) guardaFila();
   return novos;
@@ -221,10 +224,11 @@ async function iniciar(S) {
           // ---- Fila do Tasker (MEGAS 24 SMS): .limpar .grupos .capturar .enviar .numero .status ----
           if (proprio && /^\.\s*(limpar|grupos|capturar|enviar|numeros?|status|idgrupo|chave)\b/i.test(bruto)) {
             const c = bruto.slice(1).trim().split(/\s+/)[0].toLowerCase();
+            const deQ = numMZ(S.padrao); const Q = F(deQ);
             const resto = bruto.slice(1).trim().slice(c.length).trim();
             const todos = async () => Object.values(await s.groupFetchAllParticipating()).sort((a, b) => String(a.subject).localeCompare(String(b.subject)));
             try {
-              if (c === 'limpar') { filaTasker = []; enviadosTasker = []; await guardaFila(); await env('🧹 Banco limpo: 0 pendentes, 0 enviados.\n\nConfirma a mensagem no Tasker antes de capturar/enviar de novo.'); }
+              if (c === 'limpar') { Q.fila = []; Q.enviados = []; await guardaFila(); await env('🧹 Fila deste número (' + deQ + ') limpa: 0 pendentes, 0 enviados.\n\nConfirma a mensagem no Tasker antes de capturar/enviar de novo.'); }
               else if (c === 'grupos') {
                 const G = await todos();
                 await env(`👥 Grupos deste número (${G.length})\n\n` + (G.map((g, i) => `${i + 1}. ${g.subject || '(sem nome)'} · ${(g.participants || []).length} membros${g.announce ? ' · 🔒 só admins' : ''}\n${g.id}`).join('\n\n') || '(nenhum)') + '\n\n.capturar → todos\n.capturar 3 ou .capturar ID@g.us → só um grupo');
@@ -251,17 +255,17 @@ async function iniciar(S) {
                 const meus = [s.user?.id, s.user?.lid].filter(Boolean).map((x) => x.split(':')[0].split('@')[0]);
                 let vistos = 0, semNum = 0; const nums = [];
                 for (const g of G) { vistos += (g.participants || []).length; const L = membrosNum(g).filter((n) => !meus.includes(n)); semNum += (g.participants || []).length - L.length; nums.push(...L); }
-                const novos = filaAdd(nums);
-                await env(`📥 Captura feita em ${G.length} grupo(s)\n\nMembros: ${vistos}\nNovos na fila: ${novos}\nPendentes: ${filaTasker.length}` + (semNum ? `\n(${semNum} sem número visível ou repetidos/estrangeiros ignorados)` : ''));
+                const novos = filaAdd(nums, deQ);
+                await env(`📥 Captura feita em ${G.length} grupo(s)\n\nMembros: ${vistos}\nNovos na fila deste número: ${novos}\nPendentes: ${Q.fila.length}` + (semNum ? `\n(${semNum} sem número visível ou repetidos/estrangeiros ignorados)` : ''));
               }
               else if (c === 'enviar') {
-                const novos = filaAdd(resto.split(/[\s,;]+/));
-                await env(novos ? `✅ ${novos} número(s) na fila para enviar. Pendentes: ${filaTasker.length}` : 'Escreve assim:\n.enviar\n258841234567\n258851234567\n\n(números novos; os repetidos ou já enviados são ignorados)');
+                const novos = filaAdd(resto.split(/[\s,;]+/), deQ);
+                await env(novos ? `✅ ${novos} número(s) na fila de ${deQ}. Pendentes: ${Q.fila.length}` : 'Escreve assim:\n.enviar\n258841234567\n258851234567\n\n(números novos; os repetidos ou já enviados são ignorados)');
               }
               else if (c.startsWith('numero')) {
-                await env(`📋 Números pendentes (${filaTasker.length})\n\n` + (filaTasker.slice(0, 500).map((x) => '258' + x.n).join('\n') || '(nenhum)') + (filaTasker.length > 500 ? `\n… e mais ${filaTasker.length - 500}` : ''));
+                await env(`📋 Números pendentes de ${deQ} (${Q.fila.length})\n\n` + (Q.fila.slice(0, 500).map((x) => '258' + x.n).join('\n') || '(nenhum)') + (Q.fila.length > 500 ? `\n… e mais ${Q.fila.length - 500}` : ''));
               }
-              else if (c === 'status') await env(`📊 Estado do envio\n\n✅ Enviados: ${enviadosTasker.length}\n⏳ Pendentes: ${filaTasker.length}`);
+              else if (c === 'status') await env(`📊 Estado do envio (${deQ})\n\n✅ Enviados: ${Q.enviados.length}\n⏳ Pendentes: ${Q.fila.length}\n\nNo Tasker o link tem de ter &de=${deQ}`);
             } catch (e) { await env('Erro: ' + e.message); }
             continue;
           }
@@ -500,9 +504,9 @@ ${S.extra ? `<form method="post" action="/numero-remover${q}" style="margin-top:
 <body style="font-family:sans-serif;max-width:480px;margin:auto;padding:20px;background:#fff7f0">
 <h2 style="color:#FF6A00">⚡ FAST SHOP 24H — Bot WhatsApp</h2>${blocos}
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
-<h3 style="margin:0 0 6px">📤 Fila do Tasker: ${filaTasker.length} pendente(s) · ${enviadosTasker.length} enviado(s)</h3>
-<p style="font-size:13px;color:#555">${filaTasker.slice(0, 10).map((x) => x.n).join(', ') || 'vazia'}</p>
-<form method="post" action="/fila-limpar${q}" onsubmit="return confirm('Limpar a fila?')">${h}<button style="padding:6px">Limpar fila</button></form></div>
+<h3 style="margin:0 0 6px">📤 Filas do Tasker (uma por número)</h3>
+${Object.entries(filas).map(([d, Q]) => `<p style="font-size:14px;margin:8px 0 4px"><b>${d === 'geral' ? 'Geral (antiga)' : d}</b>: ${Q.fila.length} pendente(s) · ${Q.enviados.length} enviado(s)</p>
+<form method="post" action="/fila-limpar${q}" onsubmit="return confirm('Limpar a fila ${d}?')">${h}<input type="hidden" name="de" value="${d}"><button style="padding:6px">Limpar fila ${d}</button></form>`).join('') || '<p>vazias</p>'}</div>
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">➕ Adicionar número</h3>
 <form method="post" action="/numero-add${q}">${h}<input name="numero" placeholder="84xxxxxxx" style="padding:8px"> <button style="padding:8px">Adicionar</button></form>
@@ -571,22 +575,22 @@ app.post('/geator-codigo', (req, res) => {
 // Tasker (MEGAS 24 SMS): pede o próximo número e depois marca como enviado
 // Só quem tem a chave (?k=) usa a fila. Muda a chave com .chave nova na conversa contigo mesmo.
 app.use('/fila', (req, res, next) => { if (chaveTasker && req.query?.k !== chaveTasker) { console.log('tasker sem permissao', req.path, req.ip); return res.status(403).type('text/plain').send('SEM PERMISSAO'); } next(); });
-app.get('/fila/proximo-tasker', (_q, res) => res.type('text/plain').send(filaTasker[0]?.n || 'VAZIO'));
+app.get('/fila/proximo-tasker', (req, res) => res.type('text/plain').send(F(req.query?.de).fila[0]?.n || 'VAZIO'));
 // Nome (primeiro nome do WhatsApp) do número ?n= ou do próximo da fila; 'Cliente' se não souber
-app.get('/fila/nome-tasker', (req, res) => { const n = numMZ(req.query?.n) || filaTasker[0]?.n; res.type('text/plain').send((n && nomesTasker[n]) || 'Cliente'); });
+app.get('/fila/nome-tasker', (req, res) => { const n = numMZ(req.query?.n) || F(req.query?.de).fila[0]?.n; res.type('text/plain').send((n && nomesTasker[n]) || 'Cliente'); });
 // Aceita qualquer formato (JSON, texto, formulário ou ?number=) e nunca dá erro ao Tasker
 app.all('/fila/marcar-enviado', express.text({ type: () => true }), async (req, res) => {
   const bruto = String(req.query?.number || '') + ' ' + (typeof req.body === 'string' ? req.body : JSON.stringify(req.body || ''));
   console.log('tasker marcar', req.method, req.get('content-type') || '-', JSON.stringify(bruto.slice(0, 80)));
   const n = (bruto.match(/8[2-7]\d{7}(?!\d)/) || [''])[0];
-  const antes = filaTasker.length;
-  filaTasker = filaTasker.filter((x) => x.n !== n);
-  if (filaTasker.length !== antes) { if (!enviadosTasker.includes(n)) enviadosTasker.push(n); console.log('fila tasker enviado', n); await guardaFila(); }
-  res.json({ ok: true, restantes: filaTasker.length });
+  const Q = F(req.query?.de); const antes = Q.fila.length;
+  Q.fila = Q.fila.filter((x) => x.n !== n);
+  if (Q.fila.length !== antes) { if (!Q.enviados.includes(n)) Q.enviados.push(n); console.log('fila tasker enviado', deFila(req.query?.de), n); await guardaFila(); }
+  res.json({ ok: true, restantes: Q.fila.length });
 });
 app.post('/fila-limpar', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
-  filaTasker = []; enviadosTasker = []; await guardaFila(); volta(req, res);
+  const Q = F(req.body?.de); Q.fila = []; Q.enviados = []; await guardaFila(); volta(req, res);
 });
 app.post('/numero-add', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
