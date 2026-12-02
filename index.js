@@ -347,7 +347,7 @@ async function iniciar(S) {
             continue;
           }
         }
-        if (type !== 'notify') continue;
+        if (type !== 'notify' && !recente) continue;
         if (grupo && !S.grupos.has(jid) && !GRUPOS_ENV.includes(jid)) continue;
         const texto = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || '';
         if (m.key.id?.startsWith('BOT')) continue; // mensagens do próprio bot
