@@ -480,6 +480,35 @@ app.use(express.urlencoded({ extended: false }));
 const autorizado = (req) => !PAINEL_SENHA || req.query.senha === PAINEL_SENHA || req.body?.senha === PAINEL_SENHA;
 
 app.get('/health', (_q, r) => r.json({ ok: true, estado: SESSOES[0].st.estado, numeros: SESSOES.map((S) => ({ numero: S.st.numero || S.padrao, estado: S.st.estado })) }));
+const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const caixa = 'background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002';
+const formTexto = (q, h, i, alvo, campo, atual, original, titulo) => `<form method="post" action="/texto${q}" style="margin:8px 0">${h}<input type="hidden" name="s" value="${i}"><input type="hidden" name="alvo" value="${esc(alvo)}"><input type="hidden" name="campo" value="${campo}">
+<b>${titulo}</b> ${atual ? '<small style="color:#0a0">(personalizada)</small>' : '<small style="color:#888">(original)</small>'}<br>
+<textarea name="valor" placeholder="Escreve aqui o texto…">${esc(atual || original || '')}</textarea>
+<button name="a" value="guardar" style="padding:8px 12px;background:#FF6A00;color:#fff;border:0;border-radius:6px">💾 Guardar</button>
+${atual ? '<button name="a" value="apagar" style="padding:8px" onclick="return confirm(\'Voltar ao texto original?\')">↩️ Voltar ao original</button>' : ''}</form>`;
+function abaTabelas(q, h) {
+  return `<div style="${caixa}"><p style="margin:0;font-size:14px">Escolhe o número e o grupo, muda a <b>tabela</b> ou o <b>pagamento</b> e carrega em <b>💾 Guardar</b>. Funciona logo, não precisa de deploy. Grupos com ✅ estão ativados (o bot só responde nesses).</p></div>` +
+  SESSOES.map((S, i) => {
+    const T = S.textos || {};
+    const grupos = [...(S.listaGrupos || [])].sort((a, b) => (S.grupos.has(b.id) - S.grupos.has(a.id)));
+    return `<div style="${caixa}"><h3 style="margin:0 0 6px">📱 ${esc(S.nome)}: ${esc(S.st.numero || S.padrao)}</h3>
+${S.st.estado !== 'Conectado' ? '<p style="color:#b00">Número não conectado — liga-o primeiro na aba Números.</p>' : ''}
+<details><summary style="padding:6px 0;font-weight:bold">💬 Privado (conversas normais)</summary>
+${formTexto(q, h, i, 'privado', 'tabela', T.privado?.tabela, S.tabela, 'Tabela')}
+${formTexto(q, h, i, 'privado', 'pagamento', T.privado?.pagamento, S.pagamento, 'Pagamento')}</details>
+${grupos.map((g) => { const G = T[g.id] || {}; return `<details style="border-top:1px solid #eee"><summary style="padding:8px 0">${S.grupos.has(g.id) ? '✅' : '⬜'} ${esc(g.subject || g.id)} ${G.tabela ? '📋' : ''}</summary>
+${formTexto(q, h, i, g.id, 'tabela', G.tabela, tabelaPorGrupo.get(g.id) || S.tabela, 'Tabela deste grupo')}
+${formTexto(q, h, i, g.id, 'pagamento', G.pagamento, S.pagamentoGrupo, 'Pagamento deste grupo')}
+<form method="post" action="/grupo${q}">${h}<input type="hidden" name="s" value="${i}"><input type="hidden" name="g" value="${g.id}"><input type="hidden" name="aba" value="tabelas"><button style="padding:6px">${S.grupos.has(g.id) ? '⛔ Desativar bot neste grupo' : '✅ Ativar bot neste grupo'}</button></form></details>`; }).join('') || '<p>(a carregar grupos…)</p>'}</div>`;
+  }).join('');
+}
+const AJUDA_PAINEL = `<div style="${caixa}"><h3 style="margin:0 0 6px">❓ Como usar</h3>
+<p><b>📱 Números</b>: ver se cada WhatsApp está Conectado. Se não estiver, carrega em <b>Gerar código</b> e no telemóvel vai a WhatsApp › Dispositivos ligados › Ligar com número de telefone.</p>
+<p><b>📋 Tabelas</b>: abre o número, toca no nome do grupo, escreve a tabela nova e carrega em <b>💾 Guardar</b>. <b>↩️ Voltar ao original</b> apaga a tua versão. O mesmo para o Pagamento.</p>
+<p><b>📤 Tasker</b>: quantos números estão na fila de SMS de cada WhatsApp. Usa <b>Limpar fila</b> antes de um envio novo.</p>
+<p><b>📲 Celulares</b>: app GEATOR (entregas automáticas de megas).</p>
+<p><b>Dica</b>: no WhatsApp também podes usar <b>!tabela</b>, <b>!pagamento</b>, <b>!ativarbot</b> e <b>!comandos</b>. O que mudas aqui e lá é a mesma coisa.</p></div>`;
 app.get('/', (req, res) => {
   if (!autorizado(req)) return res.status(401).send('<form style="font-family:sans-serif;padding:30px"><h3>FAST SHOP Bot</h3><input name="senha" type="password" placeholder="Senha do painel"> <button>Entrar</button></form>');
   const q = PAINEL_SENHA ? `?senha=${encodeURIComponent(req.query.senha || '')}` : '';
@@ -500,17 +529,24 @@ ${S.grupos.has(g.id) ? '✅' : '⬜'} ${String(g.subject || g.id).replace(/[<>&"
 <form method="post" action="/sair${q}" style="margin-top:12px">${h}<input type="hidden" name="s" value="${i}"><button>Desligar este número</button></form>`}
 ${S.extra ? `<form method="post" action="/numero-remover${q}" style="margin-top:8px" onsubmit="return confirm('Remover este número do bot?')">${h}<input type="hidden" name="s" value="${i}"><button>🗑️ Remover número</button></form>` : ''}
 </div>`; }).join('');
-  res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="20">
+  res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <body style="font-family:sans-serif;max-width:480px;margin:auto;padding:20px;background:#fff7f0">
-<h2 style="color:#FF6A00">⚡ FAST SHOP 24H — Bot WhatsApp</h2>${blocos}
+<h2 style="color:#FF6A00">⚡ FAST SHOP 24H — Bot WhatsApp</h2>
+<style>.abas{display:flex;flex-wrap:wrap;gap:6px;position:sticky;top:0;background:#fff7f0;padding:6px 0;z-index:9}.abas button{flex:1;padding:10px 6px;border:0;border-radius:8px;background:#ffe2cc;font-weight:bold}.abas button.on{background:#FF6A00;color:#fff}.aba{display:none}.aba.on{display:block}textarea{width:100%;box-sizing:border-box;min-height:140px;padding:8px;font-size:14px}</style>
+<div class="abas"><button data-a="numeros">📱 Números</button><button data-a="tabelas">📋 Tabelas</button><button data-a="tasker">📤 Tasker</button><button data-a="celulares">📲 Celulares</button><button data-a="ajuda">❓ Ajuda</button></div>
+<div class="aba" id="numeros">${blocos}
+<div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
+<h3 style="margin:0 0 6px">➕ Adicionar número</h3>
+<form method="post" action="/numero-add${q}">${h}<input name="numero" placeholder="84xxxxxxx" style="padding:8px"> <button style="padding:8px">Adicionar</button></form>
+<p style="font-size:13px;color:#555">Depois aparece um cartão novo com o botão Gerar código.</p></div></div>
+<div class="aba" id="tabelas">${abaTabelas(q, h)}</div>
+<div class="aba" id="tasker">
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">📤 Filas do Tasker (uma por número)</h3>
 ${Object.entries(filas).map(([d, Q]) => `<p style="font-size:14px;margin:8px 0 4px"><b>${d === 'geral' ? 'Geral (antiga)' : d}</b>: ${Q.fila.length} pendente(s) · ${Q.enviados.length} enviado(s)</p>
 <form method="post" action="/fila-limpar${q}" onsubmit="return confirm('Limpar a fila ${d}?')">${h}<input type="hidden" name="de" value="${d}"><button style="padding:6px">Limpar fila ${d}</button></form>`).join('') || '<p>vazias</p>'}</div>
-<div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
-<h3 style="margin:0 0 6px">➕ Adicionar número</h3>
-<form method="post" action="/numero-add${q}">${h}<input name="numero" placeholder="84xxxxxxx" style="padding:8px"> <button style="padding:8px">Adicionar</button></form>
-<p style="font-size:13px;color:#555">Depois aparece um cartão novo com o botão Gerar código.</p></div>
+</div>
+<div class="aba" id="celulares">
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">📲 Celulares GEATOR (${listaCelulares().filter((c) => c.online).length} ligado(s) de ${listaCelulares().length})</h3>
 <p style="font-size:13px;color:#555">O bot envia pelo cartão com mais megas (🚀) e desconta cada entrega. Sem megas → salta para o próximo cartão ou celular. Para atualizar os megas: carrega em 🔄 Atualizar megas e marca *100# nesse cartão.</p>
@@ -530,10 +566,31 @@ ${c.estado === 'Pausado' ? '<button name="a" value="reativar" style="padding:6px
 ${geatorEstado.ultimo ? `<p>Última entrega pedida: ${geatorEstado.ultimo}</p>` : ''}
 ${codigoApp && codigoApp.ate > Date.now() ? `<h3>Código: <span style="letter-spacing:2px">${codigoApp.c}</span></h3><p>URL do GEATOR RENT: <b>${URL_PUBLICA}</b></p>` : ''}
 <form method="post" action="/geator-codigo${q}">${h}<button style="padding:8px">Gerar código para ligar mais um celular</button></form>
-</div>
+</div></div>
+<div class="aba" id="ajuda">${AJUDA_PAINEL}</div>
+<script>
+const abrir=(a)=>{document.querySelectorAll('.aba').forEach(e=>e.classList.toggle('on',e.id===a));document.querySelectorAll('.abas button').forEach(b=>b.classList.toggle('on',b.dataset.a===a));localStorage.aba=a;};
+document.querySelectorAll('.abas button').forEach(b=>b.onclick=()=>abrir(b.dataset.a));
+{const u=new URL(location.href);const pa=u.searchParams.get('aba');if(pa){u.searchParams.delete('aba');history.replaceState(null,'',u);}abrir(pa||localStorage.aba||'numeros');}
+let mexeu=false;document.addEventListener('input',()=>mexeu=true);
+setInterval(()=>{if(localStorage.aba!=='tabelas'&&!mexeu)location.reload();},20000);
+</script>
 </body>`);
 });
-const volta = (req, res) => res.redirect('/' + (PAINEL_SENHA ? `?senha=${encodeURIComponent(req.body.senha || '')}` : ''));
+const volta = (req, res) => { const aba = /^[a-z]+$/.test(req.body.aba || '') ? req.body.aba : ''; const qs = [PAINEL_SENHA ? 'senha=' + encodeURIComponent(req.body.senha || '') : '', aba ? 'aba=' + aba : ''].filter(Boolean).join('&'); res.redirect('/' + (qs ? '?' + qs : '')); };
+app.post('/texto', async (req, res) => {
+  if (!autorizado(req)) return res.sendStatus(401);
+  const S = SESSOES[Number(req.body.s) || 0] || SESSOES[0];
+  const alvo = String(req.body.alvo || ''); const campo = String(req.body.campo || '');
+  req.body.aba = 'tabelas';
+  if (!(alvo === 'privado' || alvo.endsWith('@g.us')) || !['tabela', 'pagamento'].includes(campo)) return volta(req, res);
+  const valor = String(req.body.valor || '').replace(/\r\n/g, '\n').trim();
+  S.textos = S.textos || {}; S.textos[alvo] = S.textos[alvo] || {};
+  if (req.body.a === 'apagar' || !valor) delete S.textos[alvo][campo]; else S.textos[alvo][campo] = valor.slice(0, 4000);
+  await guardaTextos(S).catch((e) => (S.st.erro = 'textos: ' + e.message));
+  console.log('painel texto', S.nome, alvo, campo, req.body.a);
+  volta(req, res);
+});
 app.post('/codigo', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
   const S = SESSOES[Number(req.body.s) || 0] || SESSOES[0];
