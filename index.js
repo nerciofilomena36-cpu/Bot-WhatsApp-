@@ -10,6 +10,7 @@ const grpCache = new Map();
 const guardaMsg = (m) => { if (!m?.key?.id || !m.message) return; msgCache.set(m.key.id, m.message); if (msgCache.size > 800) msgCache.delete(msgCache.keys().next().value); };
 import { useSupabaseAuthState, gravarTudo } from './auth.js';
 import { rpc, configOk } from './db.js';
+import { xmlTasker } from './tasker.js';
 import { responder, ehHumanoPedido } from './logic.js';
 import { montarGeator, novoCodigo, paraMB, acordarFila, geatorEstado, listaCelulares, alterarCelular, alterarCartao, mbTexto, pedirSaldo } from './geator.js';
 
@@ -516,6 +517,7 @@ app.get('/', (req, res) => {
   const blocos = SESSOES.map((S, i) => { const st = S.st; return `
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">📱 ${S.nome}: ${st.numero || S.padrao}</h3>
+<p style="margin:4px 0"><a href="/tasker.xml${q}${q ? '&' : '?'}n=${String(st.numero || S.padrao).slice(-9)}" style="display:inline-block;padding:8px 10px;background:#FF6A00;color:#fff;border-radius:8px;text-decoration:none;font-weight:bold">📥 Ficheiro Tasker (SMS) do ${String(st.numero || S.padrao).slice(-9)}</a></p>
 <p>Estado: <b>${st.estado}</b> · Respostas: ${st.respostas}${i === 0 ? ` · Avisos enviados: ${SESSOES.reduce((a, x) => a + x.st.enviados, 0)}` : ''}</p>
 ${st.erro ? `<p style="color:#b00">Erro: ${st.erro}</p>` : ''}
 ${st.codigo ? `<h3>Código de ligação: <span style="font-size:32px;letter-spacing:4px">${st.codigo}</span></h3><p>No telemóvel <b>${S.padrao}</b>: WhatsApp › Dispositivos ligados › Ligar dispositivo › <b>Ligar com número de telefone</b> e escreve este código.</p>` : ''}
@@ -543,6 +545,8 @@ ${S.extra ? `<form method="post" action="/numero-remover${q}" style="margin-top:
 <div class="aba" id="tasker">
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">📤 Filas do Tasker (uma por número)</h3>
+<p style="font-size:14px">📥 Ficheiro Tasker pronto para cada número (já com a chave e o número). No Tasker: apaga o projeto antigo desse número, depois Importar Projeto.</p>
+${SESSOES.map((S) => { const n = String(S.st.numero || S.padrao).slice(-9); return `<p style="margin:4px 0"><a href="/tasker.xml${q}${q ? '&' : '?'}n=${n}">📥 MEGAS_24_SMS_${n}.prj.xml</a></p>`; }).join('')}
 ${Object.entries(filas).map(([d, Q]) => `<p style="font-size:14px;margin:8px 0 4px"><b>${d === 'geral' ? 'Geral (antiga)' : d}</b>: ${Q.fila.length} pendente(s) · ${Q.enviados.length} enviado(s)</p>
 <form method="post" action="/fila-limpar${q}" onsubmit="return confirm('Limpar a fila ${d}?')">${h}<input type="hidden" name="de" value="${d}"><button style="padding:6px">Limpar fila ${d}</button></form>`).join('') || '<p>vazias</p>'}</div>
 </div>
@@ -648,6 +652,14 @@ app.all('/fila/marcar-enviado', express.text({ type: () => true }), async (req, 
 app.post('/fila-limpar', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
   const Q = F(req.body?.de); Q.fila = []; Q.enviados = []; await guardaFila(); volta(req, res);
+});
+// Ficheiro do Tasker gerado na hora para o número ?n= (só com a senha do painel)
+app.get('/tasker.xml', (req, res) => {
+  if (!autorizado(req)) return res.sendStatus(401);
+  const n = String(req.query.n || '').replace(/\D/g, '').slice(-9);
+  if (!/^8\d{8}$/.test(n)) return res.status(400).send('numero invalido');
+  res.set('Content-Disposition', `attachment; filename="MEGAS_24_SMS_${n}.prj.xml"`);
+  res.type('application/xml').send(xmlTasker(n, chaveTasker, URL_PUBLICA));
 });
 app.post('/numero-add', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
