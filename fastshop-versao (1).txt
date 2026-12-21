@@ -1,0 +1,3 @@
+4
+1.3
+Nova aba Respostas: gatilhos e respostas automáticas por SMS.
