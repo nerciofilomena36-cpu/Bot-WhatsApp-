@@ -136,6 +136,19 @@ async function iniciar(S) {
   if (!versaoWA) try { versaoWA = (await fetchLatestBaileysVersion()).version; } catch {}
   const version = versaoWA;
   const s = makeWASocket({ auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, log) }, logger: log, version, getMessage: async (k) => msgCache.get(k.id), cachedGroupMetadata: async (jid) => grpCache.get(jid), browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, syncFullHistory: false });
+  // Correção Baileys #2858: o WhatsApp manda estados como <status> e, sem ack, segura as mensagens e corta a ligação (500 ack) a cada ~50 min
+  let nStatusAck = 0;
+  s.ws.on('CB:status', (node) => {
+    try {
+      const a = node.attrs || {};
+      const attrs = { id: a.id, to: a.from, class: 'status' };
+      if (a.type) attrs.type = a.type;
+      if (a.participant) attrs.participant = a.participant;
+      if (a.recipient) attrs.recipient = a.recipient;
+      s.sendNode({ tag: 'ack', attrs }).catch(() => {});
+      if (nStatusAck++ === 0) console.log('status ack ativo', S?.padrao || '');
+    } catch (e) { console.log('status ack erro', e.message); }
+  });
   S.sock = s;
   st.estado = 'A ligar';
 
