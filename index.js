@@ -12,7 +12,6 @@ import { useSupabaseAuthState, gravarTudo } from './auth.js';
 import { rpc, configOk } from './db.js';
 import { xmlTasker } from './tasker.js';
 import { responder, ehHumanoPedido } from './logic.js';
-import { montarGeator, novoCodigo, paraMB, acordarFila, geatorEstado, listaCelulares, alterarCelular, alterarCartao, mbTexto, pedirSaldo } from './geator.js';
 
 const PORT = process.env.PORT || 3000;
 const PAINEL_SENHA = process.env.PAINEL_SENHA || '';
@@ -56,7 +55,6 @@ export function numerosMsg(t) {
   const sem = String(t || '').replace(/(para|to|p\/)\s*:?\s*(\+?258)?\s*8[2-7][\d ]{7,10}/gi, ' ');
   return [...sem.matchAll(/(?:\+?258)?\s*(8[45]\d{7})(?!\d)/g)].map((x) => x[1]);
 }
-const pendComp = new Map(); // chat|pessoa -> { txid, ate }
 // ---------- Fila do Tasker (MEGAS 24 SMS): números capturados dos grupos → SMS pelo Tasker ----------
 // Uma fila separada por número do bot (?de=848033355). Sem ?de= usa a fila 'geral' (antiga).
 let filas = {}; // de -> { fila: [{ n, t }], enviados: [n] }
@@ -285,53 +283,6 @@ async function iniciar(S) {
           }
           // Comandos do dono para mudar textos SEM mexer no código:
           //   no grupo -> muda só nesse grupo;  na conversa contigo mesmo -> muda o privado deste número
-          // ---- Entregas automáticas (app GEATOR BOT MOBILE) ----
-          if (proprio && /^[!.]\s*pairapp\b/i.test(bruto)) {
-            await env(`📲 Código para parear a app GEATOR BOT MOBILE:\n\n*${novoCodigo()}*\n\nNa app: Parear › escreve este código e na URL do GEATOR RENT põe:\n${URL_PUBLICA}\n\n(Válido 15 min, só 1 vez)`);
-            continue;
-          }
-          const me = bruto.match(/^!\s*enviar\s+(\+?[\d ]{9,16}?)\s+(\d+(?:[.,]\d+)?\s*(?:gb|g|mb|m)?)\s*$/i);
-          if (me) {
-            const num = me[1].replace(/\D/g, '').slice(-9); const mb = paraMB(me[2].replace(/\s/g, ''));
-            if (!/^8[45]\d{7}$/.test(num) || mb < 10) { await env('Escreve assim: !enviar 841234567 1024  (ou 1GB). Só números Vodacom 84/85.'); continue; }
-            const id = await rpc('geator_adicionar', { p_numero: num, p_mb: mb, p_avisar: proprio ? null : jid, p_pacote: `${mb}MB` });
-            acordarFila();
-            await env(`📲 Entrega #${id} na fila: *${mb} MB* → *${num}*. A app vai enviar já.`);
-            continue;
-          }
-          const txtCel = () => '📱 Celulares GEATOR\n\n' + (listaCelulares().map((c) => `${c.ativo ? '🚀' : c.online ? '🟢' : '🔴'} Celular ${c.ordem}: ${c.estado} · total ~${mbTexto(c.total)}\n` + c.cartoes.map((k) => `   ${k.ativo ? '🚀' : k.estado === 'Sem megas' ? '🪫' : k.ligado ? '💳' : '⛔'} Cartão ${k.k}: ${k.ligado ? mbTexto(k.mb) : 'desligado'}${k.semMegas ? ' (sem megas)' : ''}`).join('\n')).join('\n\n') || '(nenhum ligado)') + '\n\n!saldo 1 2 10GB → celular 1, cartão 2 tem 10GB\n!cartao 1 2 desligar / ligar\n!celular 1 pausar / ativar / remover';
-          if (proprio && cmd === 'entregas') {
-            const L = await rpc('geator_lista').catch(() => []);
-            const ic = { pendente: '⏳', reservado: '📤', executando: '⚙️', entregue: '✅', falhou: '❌' };
-            await env('📦 Últimas entregas\n\n' + ((L || []).map((x) => `${ic[x.estado] || '•'} #${x.id} ${x.mb}MB → ${x.numero} (${x.estado})`).join('\n') || '(nenhuma)') + '\n\n' + txtCel());
-            continue;
-          }
-          if (proprio && cmd === 'celulares') { await env(txtCel()); continue; }
-          const ms = bruto.match(/^!\s*saldo\s+(\d+)\s+([12])\s+(\d+(?:[.,]\d+)?\s*(?:gb|g|mb|m)?)\s*$/i);
-          if (proprio && ms) {
-            const ok = await alterarCartao(ms[1], ms[2], 'saldo', paraMB(ms[3].replace(/\s+/g, '')));
-            await env(ok ? '✅ Saldo guardado.\n\n' + txtCel() : `Não encontrei o Celular ${ms[1]}.`);
-            continue;
-          }
-          const mk = bruto.match(/^!\s*cart[aã]o\s+(\d+)\s+([12])\s+(ligar|desligar)\s*$/i);
-          if (proprio && mk) {
-            const ok = await alterarCartao(mk[1], mk[2], mk[3].toLowerCase());
-            await env(ok ? '✅ Feito.\n\n' + txtCel() : `Não encontrei o Celular ${mk[1]}.`);
-            continue;
-          }
-          const mc = bruto.match(/^!\s*celular\s+(\d+)\s+(ativar|reativar|pausar|remover)\s*$/i);
-          if (proprio && mc) {
-            const ok = await alterarCelular(mc[1], mc[2].toLowerCase() === 'ativar' ? 'reativar' : mc[2].toLowerCase());
-            await env(ok ? '✅ Feito.\n\n' + txtCel() : `Não encontrei o Celular ${mc[1]}.`);
-            continue;
-          }
-          const mr = bruto.match(/^!\s*repetir\s+#?(\d+)\s*$/i);
-          if (proprio && mr) {
-            const ok = await rpc('geator_repetir', { p_id: Number(mr[1]) }).catch(() => false);
-            acordarFila();
-            await env(ok ? `🔁 Entrega #${mr[1]} voltou para a fila.` : `Não encontrei a entrega #${mr[1]} (ou já foi entregue).`);
-            continue;
-          }
           const mm = bruto.match(/^!\s*(tabela|pagamento|menu|obrigado)\b\s*([\s\S]*)$/i);
           if ((grupo || proprio) && mm) {
             const campo = mm[1].toLowerCase(); const valor = mm[2].trim();
@@ -361,7 +312,7 @@ async function iniciar(S) {
             continue;
           }
           if ((grupo || proprio) && cmd === 'comandos') {
-            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\n\n📲 Entregas automáticas (app GEATOR)\n!pairapp → código para ligar a app\n!enviar 841234567 1GB → manda megas\n!entregas → ver últimas\n!repetir 12 → tenta de novo a #12\n!celulares → ver celulares e megas de cada cartão\n!saldo 1 2 10GB → define os megas do cartão 2 do celular 1\n!cartao 1 2 desligar / ligar\n!celular 1 ativar / pausar / remover\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
+            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
             continue;
           }
         }
@@ -374,31 +325,6 @@ async function iniciar(S) {
           if (!grupo) { pausa.set(S.id + jid, Date.now() + 2 * 3600_000); continue; }
         }
         if (!texto.trim()) continue;
-        if (!m.key.fromMe && (!grupo || S.grupos.has(jid) || GRUPOS_ENV.includes(jid))) {
-          const chaveC = S.id + jid + '|' + (m.key.participant || jid);
-          const quemP = (grupo ? (m.key.participantPn || m.key.participant || '') : (m.key.senderPn || jid)).split('@')[0].split(':')[0];
-          const resp = (text) => s.sendMessage(jid, { text }, { quoted: m, messageId: 'BOT' + Date.now().toString(16).toUpperCase() });
-          const tratar = async (txid, num) => {
-            const r = await rpc('geator_claim', { p_txid: txid, p_chat: jid, p_numero: num, p_remetente: quemP }).catch((e) => ({ estado: 'erro', e: e.message }));
-            if (r.estado === 'confirmado') { acordarFila(); await resp(`✅ Pagamento de *${r.valor} MT* confirmado!\nA enviar *${r.mb} MB* para *${r.numero}*… aviso quando chegar.`); }
-            else if (r.estado === 'pendente') await resp(`📝 Comprovativo recebido (ID *${txid}*).\nAssim que o pagamento cair, envio os megas para *${num}* automaticamente.`);
-            else if (r.estado === 'repetido') await resp('⚠️ Este comprovativo já foi usado. Se achas que é engano, fala com o suporte.');
-            else if (r.estado === 'valor_invalido') { await resp(`O valor recebido (*${r.valor} MT*) não corresponde a nenhum pacote diário. O dono vai verificar. 🙏`); await avisarDono(S, `⚠️ Comprovativo ${txid}: ${r.valor} MT não corresponde a nenhum pacote diário. Número: ${num}. Usa !enviar se for para enviar.`); }
-            else if (r.estado === 'id_curto') await resp('Não consegui ler o ID da transação. Copia a mensagem completa do M-Pesa/e-Mola.');
-            else console.error('claim', r.e || r.estado);
-          };
-          const cp = lerComprovativo(texto);
-          const nums = numerosMsg(texto);
-          if (cp) {
-            if (nums.length) await tratar(cp, nums[nums.length - 1]);
-            else { pendComp.set(chaveC, { txid: cp, ate: Date.now() + 30 * 60_000 }); await resp('✅ Recebi o comprovativo. Agora envia o *número Vodacom* que vai receber os megas (ex: 841234567).'); }
-            continue;
-          }
-          const pc = pendComp.get(chaveC);
-          if (pc && pc.ate > Date.now() && nums.length && texto.replace(/[\s+\-]/g, '').length <= 14) {
-            pendComp.delete(chaveC); await tratar(pc.txid, nums[0]); continue;
-          }
-        }
         const sempre = /FS24-\d{8}-[A-Z0-9]{4}/i.test(texto) || /^\s*[1-5]\s*$/.test(texto);
         if (!grupo && (pausa.get(S.id + jid) || 0) > Date.now() && !sempre) continue;
         const quem = S.id + (grupo ? (m.key.participant || jid) : jid);
@@ -457,39 +383,11 @@ function textoRanking(k) {
 async function avisarDono(S, text) {
   await S.sock.sendMessage(semId(S.sock.user?.id) + '@s.whatsapp.net', { text }, { messageId: 'BOT' + Date.now().toString(16).toUpperCase() }).catch(() => {});
 }
-async function verComprovativos() {
-  const S = SESSOES.find((x) => x.st.estado === 'Conectado' && x.sock);
-  if (!S) return;
-  try {
-    const L = await rpc('geator_claims_avisar');
-    for (const c of L || []) {
-      const env = (text) => S.sock.sendMessage(c.chat, { text }, { messageId: 'BOT' + Date.now().toString(16).toUpperCase() }).catch(() => {});
-      if (c.estado === 'confirmado') { acordarFila(); await env(`✅ Pagamento de *${c.valor} MT* confirmado (ID ${c.txid})!\nA enviar *${c.mb} MB* para *${c.numero}*…`); }
-      else if (c.estado === 'valor_invalido') { await env(`O valor recebido (*${c.valor} MT*, ID ${c.txid}) não corresponde a nenhum pacote diário. O dono vai verificar. 🙏`); await avisarDono(S, `⚠️ Comprovativo ${c.txid}: ${c.valor} MT sem pacote diário. Número ${c.numero}.`); }
-      else if (c.estado === 'expirado') { await env(`⏰ Ainda não recebi o pagamento com o ID *${c.txid}*. Confirma o ID ou fala com o suporte.`); }
-    }
-  } catch (e) { console.error('comprovativos', e.message); }
-}
-setInterval(verComprovativos, 20_000);
 
 // ---------- Painel simples ----------
 const app = express();
 const URL_PUBLICA = (process.env.RENDER_EXTERNAL_URL || process.env.URL_PUBLICA || 'https://fast-shop-bot.onrender.com').replace(/\/$/, '');
 const semId = (x) => String(x || '').split(':')[0].split('@')[0];
-montarGeator(app, {
-  avisarDono: async (text) => { const S = SESSOES.find((x) => x.st.estado === 'Conectado' && x.sock); if (S) await avisarDono(S, text); },
-  avisar: async (r, ok, msg) => {
-    const S = SESSOES.find((x) => x.st.estado === 'Conectado' && x.sock);
-    if (!S) return;
-    const id = () => ({ messageId: 'BOT' + Date.now().toString(16).toUpperCase() });
-    if (ok && r.avisar) {
-      const rk = String(r.avisar).endsWith('@g.us') ? await rpc('geator_ranking', { p_id: r.id }).catch((e) => { console.error('ranking', e.message); return null; }) : null;
-      if (rk?.cliente) await S.sock.sendMessage(r.avisar, { text: textoRanking(rk), mentions: [rk.cliente + (String(rk.cliente).length > 13 ? '@lid' : '@s.whatsapp.net')] }, id());
-      else await S.sock.sendMessage(r.avisar, { text: `✅ Enviámos *${r.mb} MB* para o número *${r.numero}*. Obrigado pela preferência! 🙏` }, id());
-    }
-    if (!ok) await S.sock.sendMessage(semId(S.sock.user?.id) + '@s.whatsapp.net', { text: `⚠️ Entrega #${r.id} falhou (${r.mb} MB → ${r.numero}).\n${msg || ''}\n\nPara tentar de novo: !repetir ${r.id}` }, id());
-  },
-});
 app.use(express.urlencoded({ extended: false }));
 const autorizado = (req) => !PAINEL_SENHA || req.query.senha === PAINEL_SENHA || req.body?.senha === PAINEL_SENHA;
 
@@ -521,7 +419,6 @@ const AJUDA_PAINEL = `<div style="${caixa}"><h3 style="margin:0 0 6px">❓ Como 
 <p><b>📱 Números</b>: ver se cada WhatsApp está Conectado. Se não estiver, carrega em <b>Gerar código</b> e no telemóvel vai a WhatsApp › Dispositivos ligados › Ligar com número de telefone.</p>
 <p><b>📋 Tabelas</b>: abre o número, toca no nome do grupo, escreve a tabela nova e carrega em <b>💾 Guardar</b>. <b>↩️ Voltar ao original</b> apaga a tua versão. O mesmo para o Pagamento.</p>
 <p><b>📤 Tasker</b>: quantos números estão na fila de SMS de cada WhatsApp. Usa <b>Limpar fila</b> antes de um envio novo.</p>
-<p><b>📲 Celulares</b>: app GEATOR (entregas automáticas de megas).</p>
 <p><b>Dica</b>: no WhatsApp também podes usar <b>!tabela</b>, <b>!pagamento</b>, <b>!ativarbot</b> e <b>!comandos</b>. O que mudas aqui e lá é a mesma coisa.</p></div>`;
 app.get('/', (req, res) => {
   if (!autorizado(req)) return res.status(401).send('<form style="font-family:sans-serif;padding:30px"><h3>FAST SHOP Bot</h3><input name="senha" type="password" placeholder="Senha do painel"> <button>Entrar</button></form>');
@@ -548,7 +445,7 @@ ${S.extra ? `<form method="post" action="/numero-remover${q}" style="margin-top:
 <body style="font-family:sans-serif;max-width:480px;margin:auto;padding:20px;background:#fff7f0">
 <h2 style="color:#FF6A00">⚡ FAST SHOP 24H — Bot WhatsApp</h2>
 <style>.abas{display:flex;flex-wrap:wrap;gap:6px;position:sticky;top:0;background:#fff7f0;padding:6px 0;z-index:9}.abas button{flex:1;padding:10px 6px;border:0;border-radius:8px;background:#ffe2cc;font-weight:bold}.abas button.on{background:#FF6A00;color:#fff}.aba{display:none}.aba.on{display:block}textarea{width:100%;box-sizing:border-box;min-height:140px;padding:8px;font-size:14px}</style>
-<div class="abas"><button data-a="numeros">📱 Números</button><button data-a="tabelas">📋 Tabelas</button><button data-a="tasker">📤 Tasker</button><button data-a="celulares">📲 Celulares</button><button data-a="ajuda">❓ Ajuda</button></div>
+<div class="abas"><button data-a="numeros">📱 Números</button><button data-a="tabelas">📋 Tabelas</button><button data-a="tasker">📤 Tasker</button><button data-a="ajuda">❓ Ajuda</button></div>
 <div class="aba" id="numeros">${blocos}
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">➕ Adicionar número</h3>
@@ -563,27 +460,6 @@ ${SESSOES.map((S) => { const n = String(S.st.numero || S.padrao).slice(-9); retu
 ${Object.entries(filas).map(([d, Q]) => `<p style="font-size:14px;margin:8px 0 4px"><b>${d === 'geral' ? 'Geral (antiga)' : d}</b>: ${Q.fila.length} pendente(s) · ${Q.enviados.length} enviado(s)</p>
 <form method="post" action="/fila-limpar${q}" onsubmit="return confirm('Limpar a fila ${d}?')">${h}<input type="hidden" name="de" value="${d}"><button style="padding:6px">Limpar fila ${d}</button></form>`).join('') || '<p>vazias</p>'}</div>
 </div>
-<div class="aba" id="celulares">
-<div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
-<h3 style="margin:0 0 6px">📲 Celulares GEATOR (${listaCelulares().filter((c) => c.online).length} ligado(s) de ${listaCelulares().length})</h3>
-<p style="font-size:13px;color:#555">O bot envia pelo cartão com mais megas (🚀) e desconta cada entrega. Sem megas → salta para o próximo cartão ou celular. Para atualizar os megas: carrega em 🔄 Atualizar megas e marca *100# nesse cartão.</p>
-${listaCelulares().map((c) => `<div style="border:1px solid #eee;border-radius:8px;padding:8px;margin:6px 0">
-<b>${c.ativo ? '🚀' : c.online ? '🟢' : '🔴'} Celular ${c.ordem}</b> ${c.dispositivo ? '· ' + c.dispositivo.replace(/[<>&"]/g, '') : ''}<br>
-Estado: <b>${c.estado}</b> · Total ~<b>${mbTexto(c.total)}</b> · ✅ ${c.ok} · ❌ ${c.falhas}${c.ultimo ? `<br><small>${c.ultimo.replace(/[<>&"]/g, '')}</small>` : ''}
-${c.cartoes.map((k) => `<form method="post" action="/cartao${q}" style="margin:6px 0;padding:6px;background:#fafafa;border-radius:6px">${h}<input type="hidden" name="c" value="${c.id}"><input type="hidden" name="k" value="${k.k}">
-${k.ativo ? '🚀' : k.semMegas ? '🪫' : k.ligado ? '💳' : '⛔'} <b>Cartão ${k.k}</b>: ${k.ligado ? mbTexto(k.mb) : 'desligado'} ${k.semMegas ? '(sem megas)' : ''}<br>
-<input name="mb" placeholder="ex: 10GB" style="width:80px;padding:4px"> <button name="a" value="saldo" style="padding:4px">Definir megas</button>
-<button name="a" value="${k.ligado ? 'desligar' : 'ligar'}" style="padding:4px">${k.ligado ? 'Desligar' : 'Ligar'}</button>
-<br><button name="a" value="atualizar" style="padding:6px;margin-top:4px;background:#FF6A00;color:#fff;border:0;border-radius:6px">🔄 Atualizar megas</button>
-${k.esperaSms ? '<br><small style="color:#c50">⏳ À espera do SMS: marca <b>*100#</b> com o cartão ' + k.k + ' deste celular (10 min).</small>' : k.atualizado ? '<br><small>Atualizado pelo SMS às ' + new Date(k.atualizado).toLocaleTimeString('pt-PT', { timeZone: 'Africa/Maputo', hour: '2-digit', minute: '2-digit' }) + '</small>' : ''}</form>`).join('')}
-${c.ultimoSaldoSms && !c.ultimoSaldoSms.aplicado ? `<small style="color:#c50">📩 Chegou SMS de ${mbTexto(c.ultimoSaldoSms.mb)} — carrega em "Atualizar megas" no cartão certo.</small>` : ''}
-<form method="post" action="/celular${q}" style="margin-top:6px">${h}<input type="hidden" name="c" value="${c.id}">
-${c.estado === 'Pausado' ? '<button name="a" value="reativar" style="padding:6px">Reativar</button>' : '<button name="a" value="pausar" style="padding:6px">Pausar</button>'}
-<button name="a" value="remover" style="padding:6px" onclick="return confirm('Remover este celular?')">Remover</button></form></div>`).join('') || '<p>(nenhum celular ligado ainda)</p>'}
-${geatorEstado.ultimo ? `<p>Última entrega pedida: ${geatorEstado.ultimo}</p>` : ''}
-${codigoApp && codigoApp.ate > Date.now() ? `<h3>Código: <span style="letter-spacing:2px">${codigoApp.c}</span></h3><p>URL do GEATOR RENT: <b>${URL_PUBLICA}</b></p>` : ''}
-<form method="post" action="/geator-codigo${q}">${h}<button style="padding:8px">Gerar código para ligar mais um celular</button></form>
-</div></div>
 <div class="aba" id="ajuda">${AJUDA_PAINEL}</div>
 <script>
 const abrir=(a)=>{document.querySelectorAll('.aba').forEach(e=>e.classList.toggle('on',e.id===a));document.querySelectorAll('.abas button').forEach(b=>b.classList.toggle('on',b.dataset.a===a));localStorage.aba=a;};
@@ -625,25 +501,6 @@ app.post('/grupo', async (req, res) => {
     if (S.grupos.has(g)) S.grupos.delete(g); else S.grupos.add(g);
     await guardaGrupos(S).catch((e) => (S.st.erro = e.message));
   }
-  volta(req, res);
-});
-let codigoApp = null;
-app.post('/cartao', async (req, res) => {
-  if (!autorizado(req)) return res.sendStatus(401);
-  const a = String(req.body.a || '');
-  if (a === 'saldo' && !/\d/.test(String(req.body.mb || ''))) return volta(req, res);
-  if (a === 'atualizar') { await pedirSaldo(String(req.body.c || ''), Number(req.body.k)).catch(() => {}); return volta(req, res); }
-  await alterarCartao(String(req.body.c || ''), Number(req.body.k), a, a === 'saldo' ? paraMB(String(req.body.mb || '').replace(/\s+/g, '')) : undefined).catch(() => {});
-  volta(req, res);
-});
-app.post('/celular', async (req, res) => {
-  if (!autorizado(req)) return res.sendStatus(401);
-  await alterarCelular(String(req.body.c || ''), String(req.body.a || '')).catch(() => {});
-  volta(req, res);
-});
-app.post('/geator-codigo', (req, res) => {
-  if (!autorizado(req)) return res.sendStatus(401);
-  codigoApp = { c: novoCodigo(), ate: Date.now() + 15 * 60_000 };
   volta(req, res);
 });
 // Tasker (MEGAS 24 SMS): pede o próximo número e depois marca como enviado
