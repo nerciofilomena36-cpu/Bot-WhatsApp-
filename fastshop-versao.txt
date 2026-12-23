@@ -1,3 +1,3 @@
-4
-1.3
-Nova aba Respostas: gatilhos e respostas automáticas por SMS.
+6
+1.5
+Novo: lista dos grupos do WhatsApp para escolher quais anunciar.
