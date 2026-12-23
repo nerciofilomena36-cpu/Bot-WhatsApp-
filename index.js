@@ -506,6 +506,28 @@ app.post('/grupo', async (req, res) => {
 // Tasker (MEGAS 24 SMS): pede o próximo número e depois marca como enviado
 // Só quem tem a chave (?k=) usa a fila. Muda a chave com .chave nova na conversa contigo mesmo.
 app.use('/fila', (req, res, next) => { if (chaveTasker && req.query?.k !== chaveTasker) { console.log('tasker sem permissao', req.path, req.ip); return res.status(403).type('text/plain').send('SEM PERMISSAO'); } next(); });
+// App Net Fast SMS: lista os grupos do número (?de=) e põe na fila os membros dos grupos escolhidos
+const sessaoDe = (de) => { const d = numMZ(de); return SESSOES.find((S) => S.sock && S.st.estado === 'Conectado' && numMZ(S.st.numero || S.padrao) === d); };
+app.get('/fila/grupos', async (req, res) => {
+  const S = sessaoDe(req.query?.de); if (!S) return res.status(409).json({ erro: 'WhatsApp ' + (req.query?.de || '') + ' não está conectado no bot' });
+  try { const G = Object.values(await S.sock.groupFetchAllParticipating()).sort((a, b) => String(a.subject).localeCompare(String(b.subject)));
+    res.json(G.map((g) => ({ id: g.id, nome: g.subject || '(sem nome)', membros: (g.participants || []).length }))); } catch (e) { res.status(500).json({ erro: e.message }); }
+});
+app.post('/fila/capturar', express.text({ type: () => true }), async (req, res) => {
+  const de = numMZ(req.query?.de); const S = sessaoDe(de); if (!S) return res.status(409).json({ erro: 'WhatsApp ' + (req.query?.de || '') + ' não está conectado no bot' });
+  try {
+    const ids = String(req.query?.g || req.body || '').split(/[\s,;]+/).filter((x) => x.endsWith('@g.us'));
+    const todos = await S.sock.groupFetchAllParticipating(); const G = ids.map((i) => todos[i]).filter(Boolean);
+    if (!G.length) return res.status(400).json({ erro: 'Nenhum grupo escolhido' });
+    const Q = F(de); if (req.query?.limpar === '1') Q.fila = [];
+    const meus = [S.sock.user?.id, S.sock.user?.lid].filter(Boolean).map((x) => x.split(':')[0].split('@')[0]);
+    const nums = []; let membros = 0;
+    for (const g of G) { membros += (g.participants || []).length; nums.push(...membrosNum(g).filter((n) => !meus.includes(n))); }
+    const novos = filaAdd(nums, de); if (req.query?.limpar === '1') guardaFila();
+    console.log('app capturar', de, G.length, 'grupos', novos, 'novos');
+    res.json({ grupos: G.length, membros, novos, pendentes: Q.fila.length });
+  } catch (e) { res.status(500).json({ erro: e.message }); }
+});
 app.get('/fila/proximo-tasker', (req, res) => res.type('text/plain').send(F(req.query?.de).fila[0]?.n || 'VAZIO'));
 // Nome (primeiro nome do WhatsApp) do número ?n= ou do próximo da fila; 'Cliente' se não souber
 app.get('/fila/nome-tasker', (req, res) => { const n = numMZ(req.query?.n) || F(req.query?.de).fila[0]?.n; res.type('text/plain').send((n && nomesTasker[n]) || 'Cliente'); });
