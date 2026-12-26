@@ -76,6 +76,11 @@ function nomeAdd(x, nome) {
   clearTimeout(tNomes); tNomes = setTimeout(() => rpc('bot_auth_set', { p_data: { 'tasker-nomes': JSON.stringify(nomesTasker) } }).catch(() => {}), 30_000);
 }
 let chaveTasker = process.env.TASKER_CHAVE || '';
+// Telefones autorizados a usar a app Net Fast SMS (o dono aprova cada um)
+let aparelhos = {};
+rpc('bot_auth_get', { p_keys: ['app-aparelhos'] }).then((r) => { aparelhos = JSON.parse(r?.['app-aparelhos'] || '{}'); }).catch(() => {});
+const guardaAparelhos = () => rpc('bot_auth_set', { p_data: { 'app-aparelhos': JSON.stringify(aparelhos) } }).catch(() => {});
+const codAparelho = (id) => String(id || '').replace(/[^a-z0-9]/gi, '').slice(0, 6).toUpperCase();
 rpc('bot_auth_get', { p_keys: ['tasker-chave'] }).then((r) => { if (r?.['tasker-chave']) chaveTasker = r['tasker-chave']; }).catch(() => {});
 const novaChave = () => Array.from({ length: 20 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 56)]).join('');
 const guardaFila = () => rpc('bot_auth_set', { p_data: { 'tasker-filas': JSON.stringify(filas) } }).catch(() => {});
@@ -233,6 +238,21 @@ async function iniciar(S) {
             await env(cmd === 'ativarbot' ? '✅ Bot ativado neste grupo.' : '⛔ Bot desativado neste grupo.');
             continue;
           }
+          // ---- Telefones da app SMS: .aparelhos .aprovar CODIGO .bloquear CODIGO ----
+          const mAp = bruto.match(/^\.\s*(aparelhos|aprovar|bloquear)\b\s*([a-z0-9]*)/i);
+          if (proprio && mAp) {
+            const c = mAp[1].toLowerCase(); const cod = mAp[2].toUpperCase();
+            if (c !== 'aparelhos') {
+              const id = Object.keys(aparelhos).find((k) => aparelhos[k].cod === cod);
+              if (!id) { await env('Não encontrei o código ' + (cod || '(vazio)') + '. Usa .aparelhos para ver a lista.'); continue; }
+              aparelhos[id].ok = c === 'aprovar'; await guardaAparelhos();
+              await env(c === 'aprovar' ? `✅ Telefone ${cod} (${aparelhos[id].mod}) aprovado. Já pode usar a app.` : `⛔ Telefone ${cod} bloqueado.`);
+            } else {
+              const L = Object.values(aparelhos);
+              await env('📱 Telefones da app SMS\n\n' + (L.map((a) => `${a.ok ? '✅' : '⛔'} ${a.cod} · ${a.mod}`).join('\n') || '(nenhum)') + '\n\n.aprovar CODIGO → deixa usar\n.bloquear CODIGO → corta o acesso');
+            }
+            continue;
+          }
           // ---- Fila do Tasker (MEGAS 24 SMS): .limpar .grupos .capturar .enviar .numero .status ----
           if (proprio && /^\.\s*(limpar|grupos|capturar|enviar|numeros?|status|idgrupo|chave)\b/i.test(bruto)) {
             const c = bruto.slice(1).trim().split(/\s+/)[0].toLowerCase();
@@ -312,7 +332,7 @@ async function iniciar(S) {
             continue;
           }
           if ((grupo || proprio) && cmd === 'comandos') {
-            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
+            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.aparelhos → telefones da app SMS\n.aprovar CODIGO / .bloquear CODIGO\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
             continue;
           }
         }
@@ -505,7 +525,30 @@ app.post('/grupo', async (req, res) => {
 });
 // Tasker (MEGAS 24 SMS): pede o próximo número e depois marca como enviado
 // Só quem tem a chave (?k=) usa a fila. Muda a chave com .chave nova na conversa contigo mesmo.
-app.use('/fila', (req, res, next) => { if (chaveTasker && req.query?.k !== chaveTasker) { console.log('tasker sem permissao', req.path, req.ip); return res.status(403).type('text/plain').send('SEM PERMISSAO'); } next(); });
+app.use('/fila', async (req, res, next) => {
+  const app_ = String(req.query?.app || '').replace(/[^a-z0-9]/gi, '').slice(0, 40);
+  if (req.query?.app !== undefined) { // pedido da app Net Fast SMS: só telefones aprovados pelo dono
+    if (!app_) return res.status(403).type('text/plain').send('NAO AUTORIZADO');
+    const A = aparelhos[app_];
+    if (A?.ok) { A.visto = Date.now(); return next(); }
+    if (!A && Object.keys(aparelhos).length < 60 && Date.now() - (globalThis.ultAvisoApp || 0) > 60_000) {
+      globalThis.ultAvisoApp = Date.now();
+      aparelhos[app_] = { cod: codAparelho(app_), mod: String(req.query?.mod || '?').slice(0, 40), ok: false, t: Date.now(), ip: req.ip };
+      await guardaAparelhos();
+      const S = SESSOES.find((x) => x.st.estado === 'Conectado' && x.sock);
+      if (S) await avisarDono(S, `🚫 Um telefone tentou usar a app SMS e foi NEGADO.
+
+Modelo: ${aparelhos[app_].mod}
+Código: *${aparelhos[app_].cod}*
+
+Se for teu, escreve aqui: .aprovar ${aparelhos[app_].cod}
+Se não for, não faças nada (fica bloqueado).`);
+      console.log('app negada', aparelhos[app_].cod, aparelhos[app_].mod, req.ip);
+    }
+    return res.status(403).type('text/plain').send('NAO AUTORIZADO ' + codAparelho(app_));
+  }
+  if (chaveTasker && req.query?.k !== chaveTasker) { console.log('tasker sem permissao', req.path, req.ip); return res.status(403).type('text/plain').send('SEM PERMISSAO'); } next();
+});
 // App Net Fast SMS: lista os grupos do número (?de=) e põe na fila os membros dos grupos escolhidos
 const sessaoDe = (de) => { const d = numMZ(de); return SESSOES.find((S) => S.sock && S.st.estado === 'Conectado' && numMZ(S.st.numero || S.padrao) === d); };
 app.get('/fila/grupos', async (req, res) => {
