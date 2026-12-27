@@ -106,7 +106,7 @@ const novaSessao = (num, i, extra) => ({
   tabela: TABELAS[i] || null, // tabela de preços própria deste número (null = tabela do site)
   sock: null,
   pedirCodigo: null,
-  grupos: new Set(),
+  grupos: new Set(), antilink: new Set(), antilinkOff: new Set(), avisos: {},
   textos: {}, // textos mudados pelo dono no WhatsApp (!tabela / !pagamento)
   st: { estado: 'A iniciar', qr: null, codigo: null, numero: null, erro: null, enviados: 0, respostas: 0 },
 });
@@ -128,6 +128,55 @@ async function carregaTextos(S) {
 }
 const guardaTextos = (S) => rpc('bot_auth_set', { p_data: { [S.id + 'cfg-textos']: JSON.stringify(S.textos) } });
 const guardaGrupos = (S) => rpc('bot_auth_set', { p_data: { [S.id + 'cfg-grupos']: JSON.stringify([...S.grupos]) } });
+// Anti-link: AUTOMÁTICO em todos os grupos (onde o bot é admin), exceto os desligados com !antilink off; apaga links, vídeos e stickers de quem não é admin; 3 avisos → remove
+async function carregaAntilink(S) {
+  try { const r = await rpc('bot_auth_get', { p_keys: [S.id + 'cfg-antilink', S.id + 'cfg-antilink-off', S.id + 'cfg-avisos'] }); S.antilink = new Set(JSON.parse(r?.[S.id + 'cfg-antilink'] || '[]')); S.antilinkOff = new Set(JSON.parse(r?.[S.id + 'cfg-antilink-off'] || '[]')); S.avisos = JSON.parse(r?.[S.id + 'cfg-avisos'] || '{}') || {}; }
+  catch { S.antilink = S.antilink || new Set(); S.antilinkOff = S.antilinkOff || new Set(); S.avisos = S.avisos || {}; }
+}
+const guardaAntilink = (S) => rpc('bot_auth_set', { p_data: { [S.id + 'cfg-antilink']: JSON.stringify([...S.antilink]), [S.id + 'cfg-antilink-off']: JSON.stringify([...S.antilinkOff]) } });
+const guardaAvisos = (S) => rpc('bot_auth_set', { p_data: { [S.id + 'cfg-avisos']: JSON.stringify(S.avisos) } });
+const metaCache = new Map();
+async function metaGrupo(s, jid, fresco) {
+  const c = metaCache.get(jid);
+  if (!fresco && c && Date.now() - c.t < 5 * 60_000) return c.m;
+  const m = await s.groupMetadata(jid); metaCache.set(jid, { t: Date.now(), m }); return m;
+}
+const RE_LINK = /(https?:\/\/|www\.|chat\.whatsapp\.com|wa\.me\/|\b[a-z0-9-]{2,}\.(com|net|org|info|xyz|link|site|online|shop|store|app|io|me|ly|co|mz|br|pt|tk|ml|ga|gl|gg|tv|top|club|vip|bit)\b(\/|\s|$))/i;
+const avisadoSemAdmin = new Set();
+async function antilink(S, s, m, msg, jid) {
+  const tipos = Object.keys(msg || {});
+  const texto = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || msg.documentMessage?.caption || '';
+  const proibido = tipos.some((t) => ['stickerMessage', 'videoMessage', 'ptvMessage', 'lottieStickerMessage'].includes(t)) || !!msg.extendedTextMessage?.matchedText || RE_LINK.test(texto);
+  if (!proibido) return false;
+  const so = (x) => String(x || '').split(':')[0].split('@')[0];
+  const autorIds = [m.key.participant, m.key.participantPn, m.key.participantAlt, m.participant].filter(Boolean).map(so);
+  const meus = [s.user?.id, s.user?.lid].filter(Boolean).map(so);
+  let meta; try { meta = await metaGrupo(s, jid); } catch (e) { console.error('antilink meta', e.message); return false; }
+  const idsP = (p) => [p.id, p.phoneNumber, p.lid, p.jid].filter(Boolean).map(so);
+  const autor = (meta.participants || []).find((p) => idsP(p).some((x) => autorIds.includes(x)));
+  if (autor?.admin) return false; // admins podem
+  const eu = (meta.participants || []).find((p) => idsP(p).some((x) => meus.includes(x)));
+  if (!eu?.admin) {
+    if (S.antilink.has(jid) && !avisadoSemAdmin.has(S.id + jid)) { avisadoSemAdmin.add(S.id + jid); await avisarDono(S, `⚠️ Anti-link ligado no grupo "${meta.subject || jid}", mas este número NÃO é admin lá. Torna-o admin para eu poder apagar e remover.`); }
+    metaCache.delete(jid); return false;
+  }
+  const alvo = m.key.participant || autor?.id;
+  await s.sendMessage(jid, { delete: m.key }).catch((e) => console.error('antilink apagar', e.message));
+  const G = (S.avisos[jid] = S.avisos[jid] || {}); const k = so(alvo);
+  G[k] = (G[k] || 0) + 1;
+  const n = G[k];
+  const mid = () => 'BOT' + Date.now().toString(16).toUpperCase();
+  if (n >= 3) {
+    await s.sendMessage(jid, { text: `🚫 @${k} atingiu 3 avisos e foi removido do grupo.\nNão é permitido enviar links, vídeos ou stickers.`, mentions: [alvo] }, { messageId: mid() }).catch(() => {});
+    await s.groupParticipantsUpdate(jid, [alvo], 'remove').catch((e) => console.error('antilink remover', e.message));
+    delete G[k]; metaCache.delete(jid);
+  } else {
+    await s.sendMessage(jid, { text: `⚠️ @${k}, não é permitido enviar links, vídeos ou stickers neste grupo.\nAviso ${n} de 3. Ao 3º aviso serás removido.`, mentions: [alvo] }, { messageId: mid() }).catch(() => {});
+  }
+  await guardaAvisos(S).catch(() => {});
+  console.log('antilink', S.padrao, jid, k.slice(-6), n);
+  return true;
+}
 
 async function iniciar(S) {
   const st = S.st;
@@ -136,6 +185,7 @@ async function iniciar(S) {
   const { state, saveCreds, reset } = await useSupabaseAuthState(S.id);
   await carregaGrupos(S);
   await carregaTextos(S);
+  await carregaAntilink(S);
   if (!versaoWA) try { versaoWA = (await fetchLatestBaileysVersion()).version; } catch {}
   const version = versaoWA;
   const s = makeWASocket({ auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, log) }, logger: log, version, getMessage: async (k) => msgCache.get(k.id), cachedGroupMetadata: async (jid) => grpCache.get(jid), browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, syncFullHistory: false });
@@ -238,6 +288,17 @@ async function iniciar(S) {
             await env(cmd === 'ativarbot' ? '✅ Bot ativado neste grupo.' : '⛔ Bot desativado neste grupo.');
             continue;
           }
+          if (grupo && ['antilink', 'antilinkon', 'antilinkoff', 'desativarantilink', 'zeraravisos'].includes(cmd)) {
+            if (cmd === 'zeraravisos') { delete S.avisos[jid]; await guardaAvisos(S).catch(() => {}); await env('🧹 Avisos deste grupo apagados.'); continue; }
+            const liga = cmd === 'antilink' || cmd === 'antilinkon';
+            if (liga) { S.antilink.add(jid); S.antilinkOff.delete(jid); } else { S.antilink.delete(jid); S.antilinkOff.add(jid); }
+            await guardaAntilink(S).catch((e) => console.error('antilink', e.message));
+            metaCache.delete(jid); avisadoSemAdmin.delete(S.id + jid);
+            let extra = '';
+            if (liga) { try { const meta = await metaGrupo(s, jid, true); const so = (x) => String(x || '').split(':')[0].split('@')[0]; const meus = [s.user?.id, s.user?.lid].filter(Boolean).map(so); const eu = (meta.participants || []).find((p) => [p.id, p.phoneNumber, p.lid].filter(Boolean).map(so).some((x) => meus.includes(x))); if (!eu?.admin) extra = '\n\n⚠️ Este número ainda não é admin do grupo. Torna-o admin para funcionar.'; } catch {} }
+            await env(liga ? '🛡️ Anti-link ligado neste grupo.\nLinks, vídeos e stickers de quem não é admin são apagados. Ao 3º aviso o membro é removido.' + extra : '⛔ Anti-link desligado neste grupo.');
+            continue;
+          }
           // ---- Telefones da app SMS: .aparelhos .aprovar CODIGO .bloquear CODIGO ----
           const mAp = bruto.match(/^\.\s*(aparelhos|aprovar|bloquear)\b\s*([a-z0-9]*)/i);
           if (proprio && mAp) {
@@ -332,10 +393,11 @@ async function iniciar(S) {
             continue;
           }
           if ((grupo || proprio) && cmd === 'comandos') {
-            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.aparelhos → telefones da app SMS\n.aprovar CODIGO / .bloquear CODIGO\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
+            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\nAnti-link automático em todos os grupos onde o número é admin (3 avisos = removido)\n!antilink off → desliga só nesse grupo · !antilink → volta a ligar\n!zerar avisos → limpa os avisos do grupo\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.aparelhos → telefones da app SMS\n.aprovar CODIGO / .bloquear CODIGO\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
             continue;
           }
         }
+        if (grupo && !m.key.fromMe && !S.antilinkOff?.has(jid) && (type === 'notify' || recente)) { if (await antilink(S, s, m, msg, jid).catch((e) => { console.error('antilink', e.message); return false; })) continue; }
         if (type !== 'notify' && !recente) continue;
         if (grupo && !S.grupos.has(jid) && !GRUPOS_ENV.includes(jid)) continue;
         const texto = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || '';
