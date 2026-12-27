@@ -409,7 +409,15 @@ const app = express();
 const URL_PUBLICA = (process.env.RENDER_EXTERNAL_URL || process.env.URL_PUBLICA || 'https://fast-shop-bot.onrender.com').replace(/\/$/, '');
 const semId = (x) => String(x || '').split(':')[0].split('@')[0];
 app.use(express.urlencoded({ extended: false }));
-const autorizado = (req) => !PAINEL_SENHA || req.query.senha === PAINEL_SENHA || req.body?.senha === PAINEL_SENHA;
+// Senha por número: o dono (PAINEL_SENHA) vê tudo; quem entra com a senha de um número só vê esse número
+let senhasNum = {};
+const guardaSenhasNum = () => rpc('bot_auth_set', { p_data: { 'cfg-senhas-numero': JSON.stringify(senhasNum) } });
+const senhaReq = (req) => String(req.query?.senha ?? req.body?.senha ?? '');
+const eDono = (req) => !PAINEL_SENHA || senhaReq(req) === PAINEL_SENHA;
+const numDaSenha = (req) => { const s = senhaReq(req); return s ? (Object.keys(senhasNum).find((n) => senhasNum[n] === s) || null) : null; };
+const autorizado = (req) => eDono(req) || !!numDaSenha(req);
+const podeS = (req, i) => eDono(req) || (!!SESSOES[i] && SESSOES[i].padrao === numDaSenha(req));
+const novaSenha = () => { const c = 'abcdefghjkmnpqrstuvwxyz23456789'; let s = ''; for (let i = 0; i < 8; i++) s += c[Math.floor(Math.random() * c.length)]; return s; };
 
 app.get('/health', (_q, r) => r.json({ ok: true, estado: SESSOES[0].st.estado, numeros: SESSOES.map((S) => ({ numero: S.st.numero || S.padrao, estado: S.st.estado })) }));
 const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -419,9 +427,10 @@ const formTexto = (q, h, i, alvo, campo, atual, original, titulo) => `<form meth
 <textarea name="valor" placeholder="Escreve aqui o texto…">${esc(atual || original || '')}</textarea>
 <button name="a" value="guardar" style="padding:8px 12px;background:#FF6A00;color:#fff;border:0;border-radius:6px">💾 Guardar</button>
 ${atual ? '<button name="a" value="apagar" style="padding:8px" onclick="return confirm(\'Voltar ao texto original?\')">↩️ Voltar ao original</button>' : ''}</form>`;
-function abaTabelas(q, h) {
+function abaTabelas(q, h, req) {
   return `<div style="${caixa}"><p style="margin:0;font-size:14px">Escolhe o número e o grupo, muda a <b>tabela</b> ou o <b>pagamento</b> e carrega em <b>💾 Guardar</b>. Funciona logo, não precisa de deploy. Grupos com ✅ estão ativados (o bot só responde nesses).</p></div>` +
   SESSOES.map((S, i) => {
+    if (!podeS(req, i)) return '';
     const T = S.textos || {};
     const grupos = [...(S.listaGrupos || [])].sort((a, b) => (S.grupos.has(b.id) - S.grupos.has(a.id)));
     return `<div style="${caixa}"><h3 style="margin:0 0 6px">📱 ${esc(S.nome)}: ${esc(S.st.numero || S.padrao)}</h3>
@@ -443,12 +452,13 @@ const AJUDA_PAINEL = `<div style="${caixa}"><h3 style="margin:0 0 6px">❓ Como 
 app.get('/', (req, res) => {
   if (!autorizado(req)) return res.status(401).send('<form style="font-family:sans-serif;padding:30px"><h3>FAST SHOP Bot</h3><input name="senha" type="password" placeholder="Senha do painel"> <button>Entrar</button></form>');
   const q = PAINEL_SENHA ? `?senha=${encodeURIComponent(req.query.senha || '')}` : '';
-  const h = `<input type="hidden" name="senha" value="${req.query.senha || ''}">`;
-  const blocos = SESSOES.map((S, i) => { const st = S.st; return `
+  const h = `<input type="hidden" name="senha" value="${esc(req.query.senha || '')}">`;
+  const dono = eDono(req); const meuNum = dono ? null : numDaSenha(req);
+  const blocos = SESSOES.map((S, i) => { if (!podeS(req, i)) return ''; const st = S.st; return `
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">📱 ${S.nome}: ${st.numero || S.padrao}</h3>
 <p style="margin:4px 0"><a href="/tasker.xml${q}${q ? '&' : '?'}n=${String(st.numero || S.padrao).slice(-9)}" style="display:inline-block;padding:8px 10px;background:#FF6A00;color:#fff;border-radius:8px;text-decoration:none;font-weight:bold">📥 Ficheiro Tasker (SMS) do ${String(st.numero || S.padrao).slice(-9)}</a></p>
-<p>Estado: <b>${st.estado}</b> · Respostas: ${st.respostas}${i === 0 ? ` · Avisos enviados: ${SESSOES.reduce((a, x) => a + x.st.enviados, 0)}` : ''}</p>
+<p>Estado: <b>${st.estado}</b> · Respostas: ${st.respostas}${dono && i === 0 ? ` · Avisos enviados: ${SESSOES.reduce((a, x) => a + x.st.enviados, 0)}` : ''}</p>
 ${st.erro ? `<p style="color:#b00">Erro: ${st.erro}</p>` : ''}
 ${st.codigo ? `<h3>Código de ligação: <span style="font-size:32px;letter-spacing:4px">${st.codigo}</span></h3><p>No telemóvel <b>${S.padrao}</b>: WhatsApp › Dispositivos ligados › Ligar dispositivo › <b>Ligar com número de telefone</b> e escreve este código.</p>` : ''}
 ${st.estado !== 'Conectado' ? `
@@ -459,7 +469,11 @@ ${st.qr ? `<p>Ou lê este QR noutro telemóvel/ecrã:</p><img src="${st.qr}" wid
 ${(S.listaGrupos || []).map((g) => `<form method="post" action="/grupo${q}" style="margin:4px 0">${h}<input type="hidden" name="s" value="${i}"><input type="hidden" name="g" value="${g.id}">
 ${S.grupos.has(g.id) ? '✅' : '⬜'} ${String(g.subject || g.id).replace(/[<>&"]/g, '')} <button style="padding:4px 8px">${S.grupos.has(g.id) ? 'Desativar' : 'Ativar'}</button></form>`).join('') || '<p>(a carregar grupos…)</p>'}
 <form method="post" action="/sair${q}" style="margin-top:12px">${h}<input type="hidden" name="s" value="${i}"><button>Desligar este número</button></form>`}
-${S.extra ? `<form method="post" action="/numero-remover${q}" style="margin-top:8px" onsubmit="return confirm('Remover este número do bot?')">${h}<input type="hidden" name="s" value="${i}"><button>🗑️ Remover número</button></form>` : ''}
+${dono ? `<details style="margin-top:8px"><summary>🔑 Senha só deste número ${senhasNum[S.padrao] ? '<small style="color:#0a0">(ativa)</small>' : '<small style="color:#888">(sem senha)</small>'}</summary>
+${senhasNum[S.padrao] ? `<p style="margin:6px 0">Senha: <b style="font-size:18px">${esc(senhasNum[S.padrao])}</b><br><small>Dá esta senha à pessoa. Ela entra em ${URL_PUBLICA} e só vê este número.</small></p>` : ''}
+<form method="post" action="/senha-numero${q}">${h}<input type="hidden" name="s" value="${i}"><input name="nova" placeholder="nova senha (mín. 6)" style="padding:6px"> <button name="a" value="guardar" style="padding:6px">Guardar</button> <button name="a" value="gerar" style="padding:6px">🎲 Gerar</button>
+${senhasNum[S.padrao] ? `<button name="a" value="apagar" style="padding:6px" onclick="return confirm('Apagar a senha deste número?')">Apagar</button>` : ''}</form></details>` : ''}
+${dono && S.extra ? `<form method="post" action="/numero-remover${q}" style="margin-top:8px" onsubmit="return confirm('Remover este número do bot?')">${h}<input type="hidden" name="s" value="${i}"><button>🗑️ Remover número</button></form>` : ''}
 </div>`; }).join('');
   res.send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <body style="font-family:sans-serif;max-width:480px;margin:auto;padding:20px;background:#fff7f0">
@@ -467,17 +481,18 @@ ${S.extra ? `<form method="post" action="/numero-remover${q}" style="margin-top:
 <style>.abas{display:flex;flex-wrap:wrap;gap:6px;position:sticky;top:0;background:#fff7f0;padding:6px 0;z-index:9}.abas button{flex:1;padding:10px 6px;border:0;border-radius:8px;background:#ffe2cc;font-weight:bold}.abas button.on{background:#FF6A00;color:#fff}.aba{display:none}.aba.on{display:block}textarea{width:100%;box-sizing:border-box;min-height:140px;padding:8px;font-size:14px}</style>
 <div class="abas"><button data-a="numeros">📱 Números</button><button data-a="tabelas">📋 Tabelas</button><button data-a="tasker">📤 Tasker</button><button data-a="ajuda">❓ Ajuda</button></div>
 <div class="aba" id="numeros">${blocos}
-<div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
+${dono ? '' : `<p style="font-size:13px;color:#555">Painel do número ${esc(meuNum || '')}.</p>`}
+${!dono ? '' : `<div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">➕ Adicionar número</h3>
 <form method="post" action="/numero-add${q}">${h}<input name="numero" placeholder="84xxxxxxx" style="padding:8px"> <button style="padding:8px">Adicionar</button></form>
-<p style="font-size:13px;color:#555">Depois aparece um cartão novo com o botão Gerar código.</p></div></div>
-<div class="aba" id="tabelas">${abaTabelas(q, h)}</div>
+<p style="font-size:13px;color:#555">Depois aparece um cartão novo com o botão Gerar código.</p></div>`}</div>
+<div class="aba" id="tabelas">${abaTabelas(q, h, req)}</div>
 <div class="aba" id="tasker">
 <div style="background:#fff;border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 1px 4px #0002">
 <h3 style="margin:0 0 6px">📤 Filas do Tasker (uma por número)</h3>
 <p style="font-size:14px">📥 Ficheiro Tasker pronto para cada número (já com a chave e o número). No Tasker: apaga o projeto antigo desse número, depois Importar Projeto.</p>
-${SESSOES.map((S) => { const n = String(S.st.numero || S.padrao).slice(-9); return `<p style="margin:4px 0"><a href="/tasker.xml${q}${q ? '&' : '?'}n=${n}">📥 MEGAS_24_SMS_${n}.prj.xml</a></p>`; }).join('')}
-${Object.entries(filas).map(([d, Q]) => `<p style="font-size:14px;margin:8px 0 4px"><b>${d === 'geral' ? 'Geral (antiga)' : d}</b>: ${Q.fila.length} pendente(s) · ${Q.enviados.length} enviado(s)</p>
+${SESSOES.map((S, i) => { if (!podeS(req, i)) return ''; const n = String(S.st.numero || S.padrao).slice(-9); return `<p style="margin:4px 0"><a href="/tasker.xml${q}${q ? '&' : '?'}n=${n}">📥 MEGAS_24_SMS_${n}.prj.xml</a></p>`; }).join('')}
+${Object.entries(filas).filter(([d]) => dono || d === numMZ(meuNum)).map(([d, Q]) => `<p style="font-size:14px;margin:8px 0 4px"><b>${d === 'geral' ? 'Geral (antiga)' : d}</b>: ${Q.fila.length} pendente(s) · ${Q.enviados.length} enviado(s)</p>
 <form method="post" action="/fila-limpar${q}" onsubmit="return confirm('Limpar a fila ${d}?')">${h}<input type="hidden" name="de" value="${d}"><button style="padding:6px">Limpar fila ${d}</button></form>`).join('') || '<p>vazias</p>'}</div>
 </div>
 <div class="aba" id="ajuda">${AJUDA_PAINEL}</div>
@@ -493,6 +508,7 @@ setInterval(()=>{if(localStorage.aba!=='tabelas'&&!mexeu)location.reload();},200
 const volta = (req, res) => { const aba = /^[a-z]+$/.test(req.body.aba || '') ? req.body.aba : ''; const qs = [PAINEL_SENHA ? 'senha=' + encodeURIComponent(req.body.senha || '') : '', aba ? 'aba=' + aba : ''].filter(Boolean).join('&'); res.redirect('/' + (qs ? '?' + qs : '')); };
 app.post('/texto', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
+  if (!podeS(req, Number(req.body.s) || 0)) return res.sendStatus(403);
   const S = SESSOES[Number(req.body.s) || 0] || SESSOES[0];
   const alvo = String(req.body.alvo || ''); const campo = String(req.body.campo || '');
   req.body.aba = 'tabelas';
@@ -506,6 +522,7 @@ app.post('/texto', async (req, res) => {
 });
 app.post('/codigo', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
+  if (!podeS(req, Number(req.body.s) || 0)) return res.sendStatus(403);
   const S = SESSOES[Number(req.body.s) || 0] || SESSOES[0];
   S.pedirCodigo = String(req.body.numero || '').replace(/\D/g, '');
   if (S.pedirCodigo.length === 9) S.pedirCodigo = '258' + S.pedirCodigo;
@@ -515,6 +532,7 @@ app.post('/codigo', async (req, res) => {
 });
 app.post('/grupo', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
+  if (!podeS(req, Number(req.body.s) || 0)) return res.sendStatus(403);
   const S = SESSOES[Number(req.body.s) || 0] || SESSOES[0];
   const g = String(req.body.g || '');
   if (g.endsWith('@g.us')) {
@@ -586,6 +604,7 @@ app.all('/fila/marcar-enviado', express.text({ type: () => true }), async (req, 
 });
 app.post('/fila-limpar', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
+  if (!eDono(req) && deFila(req.body?.de) !== numMZ(numDaSenha(req))) return res.sendStatus(403);
   const Q = F(req.body?.de); Q.fila = []; Q.enviados = []; await guardaFila(); volta(req, res);
 });
 // Ficheiro do Tasker gerado na hora para o número ?n= (só com a senha do painel)
@@ -593,11 +612,12 @@ app.get('/tasker.xml', (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
   const n = String(req.query.n || '').replace(/\D/g, '').slice(-9);
   if (!/^8\d{8}$/.test(n)) return res.status(400).send('numero invalido');
+  if (!eDono(req) && n !== String(numDaSenha(req)).slice(-9)) return res.sendStatus(403);
   res.set('Content-Disposition', `attachment; filename="MEGAS_24_SMS_${n}.prj.xml"`);
   res.type('application/xml').send(xmlTasker(n, chaveTasker, URL_PUBLICA));
 });
 app.post('/numero-add', async (req, res) => {
-  if (!autorizado(req)) return res.sendStatus(401);
+  if (!eDono(req)) return res.sendStatus(401);
   let n = String(req.body.numero || '').replace(/\D/g, '');
   if (n.length === 9) n = '258' + n;
   if (/^2588\d{8}$/.test(n) && !SESSOES.some((x) => x.padrao === n)) {
@@ -609,7 +629,7 @@ app.post('/numero-add', async (req, res) => {
   volta(req, res);
 });
 app.post('/numero-remover', async (req, res) => {
-  if (!autorizado(req)) return res.sendStatus(401);
+  if (!eDono(req)) return res.sendStatus(401);
   const i = Number(req.body.s);
   const S = SESSOES[i];
   if (S?.extra) {
@@ -619,11 +639,27 @@ app.post('/numero-remover', async (req, res) => {
     S.sock = null; clearInterval(S.tGrupos);
     SESSOES.splice(i, 1);
     await guardaExtras().catch(() => {});
+    if (senhasNum[S.padrao]) { delete senhasNum[S.padrao]; await guardaSenhasNum().catch(() => {}); }
   }
+  volta(req, res);
+});
+app.post('/senha-numero', async (req, res) => {
+  if (!eDono(req) || !PAINEL_SENHA) return res.sendStatus(401);
+  const S = SESSOES[Number(req.body.s)]; if (!S) return volta(req, res);
+  let nova = String(req.body.nova || '').trim();
+  if (req.body.a === 'apagar') delete senhasNum[S.padrao];
+  else {
+    if (req.body.a === 'gerar') nova = novaSenha();
+    if (nova.length < 6 || nova.length > 40 || nova === PAINEL_SENHA || Object.entries(senhasNum).some(([n, s]) => s === nova && n !== S.padrao)) { S.st.erro = 'Senha inválida (mín. 6 letras, diferente das outras)'; return volta(req, res); }
+    senhasNum[S.padrao] = nova;
+  }
+  await guardaSenhasNum().catch((e) => (S.st.erro = 'senha: ' + e.message));
+  console.log('senha numero', S.padrao.slice(-4), req.body.a);
   volta(req, res);
 });
 app.post('/sair', async (req, res) => {
   if (!autorizado(req)) return res.sendStatus(401);
+  if (!podeS(req, Number(req.body.s) || 0)) return res.sendStatus(403);
   const S = SESSOES[Number(req.body.s) || 0] || SESSOES[0];
   try { await S.sock?.logout(); } catch {}
   volta(req, res);
@@ -665,7 +701,8 @@ function arrancar(S) {
 }
 (async () => {
   try {
-    const r = await rpc('bot_auth_get', { p_keys: ['cfg-numeros-extra'] });
+    const r = await rpc('bot_auth_get', { p_keys: ['cfg-numeros-extra', 'cfg-senhas-numero'] });
+    try { senhasNum = JSON.parse(r?.['cfg-senhas-numero'] || '{}') || {}; } catch {}
     for (const n of JSON.parse(r?.['cfg-numeros-extra'] || '[]')) if (!SESSOES.some((x) => x.padrao === n)) SESSOES.push(novaSessao(n, SESSOES.length, true));
   } catch (e) { console.error('numeros extra', e.message); }
   for (const S of SESSOES) arrancar(S);
