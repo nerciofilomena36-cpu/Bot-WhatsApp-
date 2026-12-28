@@ -207,7 +207,26 @@ async function iniciar(S) {
 
   s.ev.on('creds.update', () => saveCreds().catch((e) => (st.erro = e.message)));
   s.ev.on('groups.update', (L) => { for (const g of L) grpCache.delete(g.id); });
-  s.ev.on('group-participants.update', (u) => grpCache.delete(u.id));
+  s.ev.on('group-participants.update', async (u) => {
+    grpCache.delete(u.id); metaCache.delete(u.id);
+    try {
+      if (u.action !== 'add' || !u.participants?.length) return;
+      const T = S.textos[u.id] || {};
+      if (T.boasvindasOff) return;
+      const so = (x) => String(x || '').split(':')[0].split('@')[0];
+      const meus = [s.user?.id, s.user?.lid].filter(Boolean).map(so);
+      const quem = u.participants.map((p) => (typeof p === 'string' ? p : (p.id || p.phoneNumber || ''))).filter(Boolean).filter((p) => !meus.includes(so(p)));
+      if (!quem.length) return;
+      const meta = await metaGrupo(s, u.id, true);
+      const eu = (meta.participants || []).find((p) => [p.id, p.phoneNumber, p.lid].filter(Boolean).map(so).some((x) => meus.includes(x)));
+      if (!eu?.admin && !S.grupos.has(u.id)) return; // só em grupos onde o bot é admin ou está ativado
+      const nomes = quem.map((p) => '@' + so(p)).join(' ');
+      const base = T.boasvindas || '👋 Bem-vindo(a) @membro ao grupo *@grupo*!\n\nAqui vendemos megas Vodacom 24h. Escreve *tabela* para ver os preços.\n\n⚠️ Não é permitido enviar links, vídeos ou stickers.';
+      const text = base.replace(/@membro/gi, nomes).replace(/@grupo/gi, meta.subject || 'grupo');
+      await s.sendMessage(u.id, { text, mentions: quem }, { messageId: 'BOT' + Date.now().toString(16).toUpperCase() });
+      console.log('boas-vindas', S.padrao, u.id, quem.length);
+    } catch (e) { console.error('boas-vindas', e.message); }
+  });
   const lerContactos = (L) => { for (const c of L || []) { const nome = c.notify || c.name || c.verifiedName; if (nome) for (const x of [c.phoneNumber, c.id, c.jid]) if (String(x || '').endsWith('@s.whatsapp.net')) nomeAdd(x, nome); } };
   s.ev.on('contacts.upsert', lerContactos);
   s.ev.on('contacts.update', lerContactos);
@@ -286,6 +305,24 @@ async function iniciar(S) {
             await guardaGrupos(S).catch((e) => console.error('grupos', e.message));
             console.log('grupo', cmd, jid);
             await env(cmd === 'ativarbot' ? '✅ Bot ativado neste grupo.' : '⛔ Bot desativado neste grupo.');
+            continue;
+          }
+          if (grupo && ['fechar', 'fechargrupo', 'abrir', 'abrirgrupo'].includes(cmd)) {
+            const fechar = cmd.startsWith('fechar');
+            try { await s.groupSettingUpdate(jid, fechar ? 'announcement' : 'not_announcement'); await env(fechar ? '🔒 Grupo fechado. Só os admins podem enviar mensagens.' : '🔓 Grupo aberto. Todos podem enviar mensagens.'); }
+            catch (e) { await env('⚠️ Não consegui. Este número tem de ser admin do grupo.'); console.error('abrir/fechar', e.message); }
+            continue;
+          }
+          const mbv = bruto.match(/^!\s*boas\s*-?\s*vindas\b\s*([\s\S]*)$/i);
+          if (grupo && mbv) {
+            const v = mbv[1].trim(); S.textos[jid] = S.textos[jid] || {}; const T = S.textos[jid];
+            if (!v) { await env('Para mudar a mensagem de boas-vindas escreve !boasvindas e por baixo o texto.\nUsa @membro para o nome e @grupo para o nome do grupo.\n\n!boasvindas off → desliga neste grupo\n!boasvindas on → liga\n!boasvindas apagar → volta ao texto original'); continue; }
+            if (/^off$/i.test(v)) T.boasvindasOff = true;
+            else if (/^on$/i.test(v)) delete T.boasvindasOff;
+            else if (/^apagar$/i.test(v)) delete T.boasvindas;
+            else { T.boasvindas = v; delete T.boasvindasOff; }
+            await guardaTextos(S).catch((e) => console.error('textos', e.message));
+            await env(/^off$/i.test(v) ? '⛔ Boas-vindas desligadas neste grupo.' : /^on$/i.test(v) ? '✅ Boas-vindas ligadas neste grupo.' : /^apagar$/i.test(v) ? '🗑️ Voltou ao texto original de boas-vindas.' : '✅ Nova mensagem de boas-vindas guardada neste grupo.');
             continue;
           }
           if (grupo && ['antilink', 'antilinkon', 'antilinkoff', 'desativarantilink', 'zeraravisos'].includes(cmd)) {
@@ -393,7 +430,7 @@ async function iniciar(S) {
             continue;
           }
           if ((grupo || proprio) && cmd === 'comandos') {
-            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\nAnti-link automático em todos os grupos onde o número é admin (3 avisos = removido)\n!antilink off → desliga só nesse grupo · !antilink → volta a ligar\n!zerar avisos → limpa os avisos do grupo\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.aparelhos → telefones da app SMS\n.aprovar CODIGO / .bloquear CODIGO\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
+            await env('⚙️ Comandos do dono\n\n!tabela + texto → muda a tabela\n!pagamento + texto → muda o pagamento\n!menu + texto → muda a resposta ao oi/olá\n!obrigado + texto → muda a resposta ao obrigado\n(!tabela apagar, !pagamento apagar… volta ao original)\n\n!gatilho palavra + resposta (linha de baixo) → cria palavra nova\n!gatilho palavra apagar → apaga\n!listar → mostra o que mudaste\n!ativarbot / !desativarbot → liga/desliga o bot no grupo\nAnti-link automático em todos os grupos onde o número é admin (3 avisos = removido)\n!antilink off → desliga só nesse grupo · !antilink → volta a ligar\n!zerar avisos → limpa os avisos do grupo\n!fechar / !abrir → fecha (só admins falam) ou abre o grupo\n!boasvindas + texto → muda as boas-vindas (@membro, @grupo)\n!boasvindas off / on → desliga ou liga\n\n📤 SMS pelo Tasker (na conversa contigo mesmo)\n.grupos → lista os grupos\n.capturar → números de todos os grupos\n.capturar 3 → só o grupo 3 (ou ID@g.us)\n.enviar + números (um por linha)\n.numero → ver números na fila\n.status → enviados e pendentes\n.limpar → limpa tudo (usa antes de novo envio)\n.idgrupo + link → ID @g.us, nome e membros\n.aparelhos → telefones da app SMS\n.aprovar CODIGO / .bloquear CODIGO\n.chave → ver a chave do Tasker\n.chave nova → bloqueia a antiga\n\nNo grupo muda só esse grupo. Na conversa contigo mesmo muda o privado.');
             continue;
           }
         }
